@@ -11,6 +11,8 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
+import { Param, UploadedFile, UseInterceptors, NotFoundException, StreamableFile } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 
 const credentials = z.object({
   email: z.string().trim().max(254).email().toLowerCase(),
@@ -80,7 +82,8 @@ class Accounts implements OnModuleDestroy {
 class AccountsController {
   constructor(private readonly accounts:Accounts){}
   private check(req:Request){
-    if(req.headers.origin!==(process.env.FRONTEND_ORIGIN||'http://localhost:3000') || !req.is('application/json'))throw new ForbiddenException();
+    const type=/\/workspace\/[^/]+\/(resume|photo)\/?$/.test(req.path)?'multipart/form-data':'application/json';
+    if(req.headers.origin!==(process.env.FRONTEND_ORIGIN||'http://localhost:3000') || !req.is(type))throw new ForbiddenException();
   }
 
   @Post('register')
@@ -128,6 +131,120 @@ class AccountsController {
 
   @Get('me') @Header('Cache-Control','no-store')
   async me(@Req() req:Request){return (await this.accounts.session(req)).recruiter}
+
+  @Get('workspace') @Header('Cache-Control','no-store')
+  async workspace(@Req() req:Request){
+    const {recruiter}=await this.accounts.session(req);
+    return this.accounts.db.$transaction(async tx=>{
+      const recruiterId=recruiter.id;
+      const {revision}=await tx.recruiter.findUniqueOrThrow({where:{id:recruiterId},select:{revision:true}});
+      const jobs=await tx.job.findMany({where:{recruiterId},select:{title:true,location:true,open:true},orderBy:{title:'asc'}});
+      const people=await tx.candidate.findMany({where:{recruiterId},orderBy:[{createdAt:'desc'},{id:'asc'}],
+        select:{name:true,email:true,stage:true,phone:true,telegram:true,linkedin:true,skills:true,salary:true,cv:true,
+          id:true,files:{select:{kind:true,extension:true}},
+          job:{select:{title:true}},events:{orderBy:{createdAt:'desc'},select:{createdAt:true,stage:true,note:true}}}});
+      return {recruiter,revision,jobs,rows:people.map(({job,events,...person})=>({...person,role:job.title,events}))};
+    },{isolationLevel:'RepeatableRead'});
+  }
+
+  private async fileKey(req:Request,candidateId:string,kind:string){
+    const {recruiter}=await this.accounts.session(req);
+    if(!z.string().uuid().safeParse(candidateId).success || !['photo','resume'].includes(kind)) throw new BadRequestException();
+    const person=await this.accounts.db.candidate.findFirst({where:{id:candidateId,recruiterId:recruiter.id},select:{id:true}});
+    if(!person) throw new NotFoundException();
+    return {candidateId,kind};
+  }
+
+  @Post('workspace/:id/:kind') @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file',{limits:{files:1,fields:0,fileSize:5*1024*1024}}))
+  async upload(@Req() req:Request,@Param('id') id:string,@Param('kind') kind:string,
+    @UploadedFile() file?:{buffer:Buffer;originalname:string}){
+    this.check(req);
+    const key=await this.fileKey(req,id,kind);
+    if(!file?.buffer.length) throw new BadRequestException();
+    const b=file.buffer;
+    const head=b.subarray(0,8).toString('hex');
+    const name=file.originalname.toLowerCase();
+    let extension='';
+    if(kind==='photo' && b.length<=2*1024*1024){
+      if(head==='89504e470d0a1a0a' && name.endsWith('.png')) extension='png';
+      if(head.startsWith('ffd8ff') && /\.jpe?g$/.test(name)) extension='jpg';
+    }else if(kind==='resume'){
+      if(head.startsWith('255044462d') && name.endsWith('.pdf') && b.includes('%%EOF')) extension='pdf';
+      if(head.startsWith('504b0304') && name.endsWith('.docx') && b.includes('[Content_Types].xml') &&
+        b.includes('word/document.xml') && !b.includes('vbaProject.bin')) extension='docx';
+    }
+    if(!extension) throw new BadRequestException();
+    const data={extension,bytes:new Uint8Array(b)};
+    await this.accounts.db.candidateFile.upsert({where:{candidateId_kind:key},create:{...key,...data},update:data,select:{kind:true}});
+    return {kind,extension};
+  }
+
+  @Get('workspace/:id/:kind') @Header('Cache-Control','private, no-store')
+  @Header('X-Content-Type-Options','nosniff') @Header('Content-Security-Policy',"default-src 'none'; sandbox")
+  async download(@Req() req:Request,@Param('id') id:string,@Param('kind') kind:string){
+    const key=await this.fileKey(req,id,kind);
+    const file=await this.accounts.db.candidateFile.findUnique({where:{candidateId_kind:key}});
+    if(!file) throw new NotFoundException();
+    const type=kind==='photo'?(file.extension==='png'?'image/png':'image/jpeg'):'application/octet-stream';
+    const disposition=kind==='photo'?'inline':'attachment; filename="resume.'+file.extension+'"';
+    return new StreamableFile(Buffer.from(file.bytes),{type,disposition});
+  }
+
+
+  @Post('workspace') @HttpCode(200) @Header('Cache-Control','no-store')
+  async updateWorkspace(@Req() req:Request,@Body() body:unknown){
+    this.check(req);
+    const recruiterId=(await this.accounts.session(req)).recruiter.id;
+    const title=z.string().trim().min(2).max(80);
+    const email=z.string().trim().email().max(254).toLowerCase();
+    const person=z.object({
+      name:title,email,role:title,stage:z.enum(['Applied','Screening','Interview','Offer','Hired','Rejected']),
+      previous:email.optional(),note:z.string().trim().min(1).max(1500).optional(),
+      phone: z.string().trim().max(30).refine(v=>!v || (/^\+?[0-9() .-]+$/.test(v) && /^\d{7,15}$/.test(v.replace(/\D/g,'')))).optional(),
+      telegram: z.string().trim().regex(/^(?:@?[a-zA-Z0-9_]{5,32})?$/).optional(),
+      linkedin: z.string().trim().max(240).regex(/^(?:https:\/\/(?:www\.)?linkedin\.com\/in\/[\w%-]+\/?)?$/i).optional(),
+      salary: z.string().trim().max(40).optional(),
+      skills: z.string().trim().max(250).optional(),
+      cv: z.string().trim().max(400).refine(v=>!v || (z.string().url().safeParse(v).success && /^https:\/\//i.test(v))).optional(),
+    }).strict();
+    const job=z.object({title,location:z.string().trim().min(2).max(70),open:z.boolean()}).strict();
+    const parsed=z.object({owner:z.string().uuid(),revision:z.number().int().nonnegative(),jobs:z.array(job).max(200),rows:z.array(person).max(200),remove:email.optional()}).strict().safeParse(body);
+    if(!parsed.success)throw new BadRequestException();
+    const change=parsed.data;
+    if(change.owner!==recruiterId)throw new ForbiddenException();
+    try {
+      return await this.accounts.db.$transaction(async tx=>{
+        const lock=await tx.recruiter.updateMany({where:{id:recruiterId,revision:change.revision},data:{revision:{increment:1}}});
+        if(!lock.count)throw new ConflictException('Refresh workspace');
+        for(const item of change.jobs){
+          const key=item.title.toLowerCase();
+          await tx.job.upsert({where:{recruiterId_key:{recruiterId,key}},create:{...item,key,recruiterId},update:{location:item.location,open:item.open}});
+        }
+        for(const row of change.rows){
+          const jobKey=row.role.toLowerCase();
+          const position=await tx.job.findUnique({where:{recruiterId_key:{recruiterId,key:jobKey}}});
+          const old=row.previous?await tx.candidate.findUnique({where:{recruiterId_email:{recruiterId,email:row.previous}}}):null;
+          if(row.previous&&!old)throw new ConflictException();
+          if(!position||(!position.open&&old?.jobKey!==jobKey))throw new BadRequestException('Closed or missing job');
+          const data={name:row.name,email:row.email,stage:row.stage,jobKey,
+            phone:row.phone, telegram:row.telegram, linkedin:row.linkedin, skills:row.skills, salary:row.salary, cv:row.cv
+          };
+          const saved=old?await tx.candidate.update({where:{id:old.id,recruiterId},data}):await tx.candidate.create({data:{...data,recruiterId}});
+          const stage=old?.stage===row.stage?null:row.stage;
+          if(stage||row.note)await tx.candidateEvent.create({data:{candidateId:saved.id,stage,note:row.note??null}});
+        }
+        if(change.remove){
+          const deleted=await tx.candidate.deleteMany({where:{recruiterId,email:change.remove}});
+          if(!deleted.count)throw new ConflictException();
+        }
+        return {revision:change.revision+1};
+      },{timeout:30000});
+    } catch(error){
+      if((error as {code?:string}).code==='P2002')throw new ConflictException('Duplicate email');
+      throw error;
+    }
+  }
 
   @Post('logout') @HttpCode(204)
   async logout(@Req() req:Request,@Res({passthrough:true}) res:Response){
