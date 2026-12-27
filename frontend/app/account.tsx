@@ -9,7 +9,7 @@ const labels = {
   uk:['Обліковий запис','Увійти','Реєстрація','Вийти','Ім’я та прізвище','Пароль · 15–128 символів','Обліковий запис створено. Тепер можна увійти.','Перевір пошту й пароль.','Сервіс недоступний. Запусти сервер реєстрації.','Реєстрація для цієї адреси недоступна.','Кандидати й демо-профіль залишаються у браузері навіть після виходу.','Перевір заповнення полів.','Забагато спроб. Спробуй пізніше.'],
   it:['Account recruiter','Accedi','Registrati','Esci','Nome e cognome','Password · 15–128 caratteri','Account creato. Ora puoi accedere.','Controlla email e password.','Servizio non disponibile. Avvia il server degli account.','Registrazione non disponibile per questo indirizzo.','Candidati e profilo demo rimangono nel browser anche dopo la disconnessione.','Controlla i campi.','Troppi tentativi. Riprova più tardi.'],
 };
-const api=(process.env.NEXT_PUBLIC_API_URL||'http://localhost:3001/api')+'/auth/';
+const api=(process.env.NEXT_PUBLIC_ACCOUNTS_API_URL||process.env.NEXT_PUBLIC_API_URL||'http://localhost:3011/api')+'/auth/';
 const field='block mt-1 w-full rounded-xl border border-slate-300 p-2.5 outline-violet-500';
 const primary='rounded-xl bg-violet-600 text-white font-semibold px-5 py-3 disabled:opacity-50';
 type Account={name:string;email:string};
@@ -37,13 +37,15 @@ export function AccountPanel({locale}:{locale:keyof typeof labels}){
       if(!response.ok){setNotice(response.status===409?9:response.status===400?11:response.status===401?7:response.status===429?12:8);return}
       form?.reset();
       if(action==='register'){setRegister(false);setNotice(6)}
-      else if(action==='logout')setUser(null);
-      else setUser(await response.json());
+      else {
+        const channel=new BroadcastChannel('recruitflow-session');
+        channel.postMessage('changed');channel.close();window.location.reload();
+      }
     }catch{setNotice(8)}finally{setBusy(false)}
   }
   return <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-5 sm:p-7 space-y-4">
     <h2 className="text-lg font-semibold flex items-center gap-2"><KeyRound size={19}/>{l[0]}</h2>
-    <p className="text-xs text-slate-500">{l[10]}</p>
+    <p className="text-sm text-slate-500">{{en:'Sign in to save candidates and jobs in your account. Calendar and tasks stay in this browser.',ru:'После входа кандидаты и вакансии сохраняются в аккаунте. Календарь и задачи остаются в этом браузере.',uk:'Після входу кандидати й вакансії зберігаються в акаунті. Календар і завдання залишаються в браузері.',it:'Accedi per salvare candidati e posizioni nel tuo account. Calendario e attività restano nel browser.'}[locale]}</p>
     {user?<div className="space-y-3"><b className="block break-words">{user.name} · {user.email}</b><button disabled={busy} className={primary} onClick={()=>submit()}>{l[3]}</button></div>:<>
       <div className="flex gap-2">{[false,true].map((m,i)=><button key={i} type="button" disabled={busy} aria-pressed={register===m} className={'rounded-lg px-3 py-2 font-semibold '+(register===m?'bg-violet-100 text-violet-700':'text-slate-500')} onClick={()=>{setRegister(m);setNotice(0)}}>{l[i+1]}</button>)}</div>
       <form key={String(register)} className="space-y-3" onSubmit={e=>{e.preventDefault();void submit(e.currentTarget)}}>
