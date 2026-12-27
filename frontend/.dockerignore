@@ -1,5 +1,0 @@
-*
-!app/
-!package*.json
-!next.config.ts
-!tsconfig.json
