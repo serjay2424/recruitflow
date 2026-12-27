@@ -51,7 +51,7 @@ function useBackend() {
   const [status, setStatus] = useState('Connecting…');
   useEffect(() => {
     const controller = new AbortController();
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
+    const base = process.env.NEXT_PUBLIC_ACCOUNTS_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3011/api';
     fetch(base + '/health', {signal: controller.signal})
       .then(r => r.ok ? r.json() : null)
       .then(data => setStatus(data?.status === 'online' ? 'Online · v' + data.version : 'Offline'))
@@ -277,8 +277,15 @@ export default function Home() {
     if(await persist(rows,[job,...jobs])){jobDialog.current?.close();setMessage(t('Added')+' · '+job.title)}
   }
   const importBox=useRef<HTMLDialogElement>(null);
-  const [batch,setBatch]=useState<{people:Candidate[];positions:Job[];duplicates:number;closed:number;invalid:number;stored:number}|null>(null);
+  const [batch,setBatch]=useState<{people:Candidate[];positions:Job[];duplicates:number;closed:number;invalid:number;stored:number;demoOnly?:boolean}|null>(null);
   const [examples,setExamples]=useState(false);
+  const demoLabel=pick('Preview demo candidates','Посмотреть демо-кандидатов','Переглянути демо-кандидатів','Anteprima candidati demo');
+  function previewDemo(){
+    if(!owner||saving)return;
+    setWarning('');setMessage('');setExamples(true);
+    setBatch({people:[],positions:[],duplicates:0,closed:0,invalid:0,stored:0,demoOnly:true});
+    importBox.current?.showModal();
+  }
   function importLocal(){
     if(!owner||saving)return;
     setWarning('');setMessage('');setExamples(false);setBatch(null);
@@ -322,18 +329,18 @@ export default function Home() {
     }
   }
   const importPanel=<dialog ref={importBox} aria-labelledby="import-title" className="m-auto w-[min(500px,94vw)] rounded-2xl p-6 text-slate-900 backdrop:bg-slate-950/50">
-    <div className="flex items-center justify-between gap-3"><h2 id="import-title" className="font-bold text-xl">{words.importData}</h2><button aria-label={t('Close')} onClick={()=>importBox.current?.close()}><X size={20}/></button></div>
+    <div className="flex items-center justify-between gap-3"><h2 id="import-title" className="font-bold text-xl">{batch?.demoOnly?demoLabel:words.importData}</h2><button aria-label={t('Close')} onClick={()=>importBox.current?.close()}><X size={20}/></button></div>
     <p className="text-sm text-slate-500 break-all mb-4">{owner?.email}</p>
     {batch&&<div className="space-y-4 text-sm">
-      <div className="rounded-xl bg-slate-50 p-4 space-y-1">
+      {batch.demoOnly?<p>{pick('Only fictional candidates will be added after confirmation.','После подтверждения добавятся только вымышленные кандидаты.','Після підтвердження додадуться лише вигадані кандидати.','Dopo la conferma saranno aggiunti solo candidati fittizi.')}</p>:<div className="rounded-xl bg-slate-50 p-4 space-y-1">
         <b>{pick('New personal records','Новые собственные записи','Нові власні записи','Nuovi candidati personali')} · {custom.length}</b>
         <p>{pick('Saved in browser','Сохранено в браузере','Збережено у браузері','Salvati nel browser')} · {batch.stored}</p>
         {batch.duplicates>0&&<p>{pick('Duplicates','Дубликаты','Дублікати','Duplicati')} · {batch.duplicates}</p>}
         {batch.closed>0&&<p>{pick('Closed jobs','Закрытые вакансии','Закриті вакансії','Posizioni chiuse')} · {batch.closed}</p>}
         {batch.invalid>0&&<p>{pick('Invalid records','Ошибки формата','Помилки формату','Dati non validi')} · {batch.invalid}</p>}
         {!custom.length&&<p className="text-slate-600">{pick('Try the browser and profile where you added the candidate.','Если ты добавлял кандидата в Edge, открой CRM в том же профиле Edge. Встроенный браузер VS Code хранит записи отдельно.','Якщо ти додавав кандидата в Edge, відкрий CRM у тому самому профілі Edge. Браузер VS Code зберігає записи окремо.','Apri lo stesso browser e profilo usato per aggiungere il candidato.')}</p>}
-      </div>
-      {demoRows.length>0&&<label className="flex gap-3 items-center cursor-pointer font-medium"><input type="checkbox" className="size-4 accent-violet-600" checked={examples} onChange={e=>setExamples(e.target.checked)}/>{pick('Include demo candidates','Добавить демо-кандидатов','Додати демо-кандидатів','Includi candidati demo')} · {demoRows.length}</label>}
+      </div>}
+      {!batch.demoOnly&&demoRows.length>0&&<label className="flex gap-3 items-center cursor-pointer font-medium"><input type="checkbox" className="size-4 accent-violet-600" checked={examples} onChange={e=>setExamples(e.target.checked)}/>{pick('Include demo candidates','Добавить демо-кандидатов','Додати демо-кандидатів','Includi candidati demo')} · {demoRows.length}</label>}
       <div className="max-h-44 overflow-y-auto break-words">{incoming.map(r=><p key={r.email} className="py-1 border-b border-slate-100">{r.name} · {r.role} · {t(r.stage)}</p>)}{newJobs.length>0&&<p className="mt-2 text-slate-500">{t('Jobs')} · {newJobs.map(j=>j.title).join(', ')}</p>}</div>
       <button className={primary+' w-full disabled:opacity-40'} disabled={saving||(!incoming.length&&!newJobs.length)} onClick={confirmImport}>{saving?'…':pick('Import','Импортировать','Імпортувати','Importa')} · {t('Candidates')} {incoming.length} · {t('Jobs')} {newJobs.length}</button>
     </div>}
@@ -412,6 +419,7 @@ export default function Home() {
           <h2 className="font-semibold text-base">{owner?pick('Your candidate list is empty','В аккаунте пока нет кандидатов','В обліковому записі ще немає кандидатів','Non ci sono ancora candidati'):pick('Working in demo mode','Ты в деморежиме','Ти в деморежимі','Modalità demo')}</h2>
           <p className="mt-1 text-sm leading-relaxed">{owner?pick('Review records from this browser before importing. The local copy stays here.','Проверь записи из этого браузера перед импортом. Копия останется в браузере.','Перевір записи з цього браузера перед імпортом. Копія залишиться в браузері.','Verifica i dati prima di importarli. La copia locale resta nel browser.'):pick('Sign in to import your candidates from this browser.','Войди в аккаунт, чтобы перенести своих кандидатов из этого браузера.','Увійди, щоб перенести своїх кандидатів із цього браузера.','Accedi per importare i tuoi candidati da questo browser.')}</p>
         </div>
+        {owner&&sample.some(s=>!jobs.some(j=>!j.open&&equalTitle(j.title,s.role)))&&<button type="button" className="rounded-xl border border-violet-300 bg-white px-4 py-2 text-violet-700 font-semibold hover:bg-violet-50 disabled:opacity-50" disabled={saving} onClick={previewDemo}>{demoLabel}</button>}
         <button type="button" className={primary} disabled={saving} onClick={()=>owner?importLocal():navigate('Settings')}>{owner?words.importData:pick('Sign in','Войти','Увійти','Accedi')}</button>
       </section>}
       {view==='Settings'&&<Preferences client={client}/>}
