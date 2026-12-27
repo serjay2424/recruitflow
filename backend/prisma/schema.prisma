@@ -13,6 +13,8 @@ model Recruiter {
   passwordHash String
   createdAt    DateTime @default(now())
   sessions     Session[]
+  jobs Job[]
+  revision Int @default(0)
 }
 
 model Session {
@@ -23,4 +25,55 @@ model Session {
 
   @@index([recruiterId])
   @@index([expiresAt])
+}
+
+model Job {
+  recruiterId String @db.Uuid
+  recruiter Recruiter @relation(fields: [recruiterId], references: [id], onDelete: Cascade)
+  key String
+  title String
+  location String
+  open Boolean
+  candidates Candidate[]
+  @@id([recruiterId, key])
+}
+
+model Candidate {
+  id String @id @default(uuid()) @db.Uuid
+  recruiterId String @db.Uuid
+  jobKey String
+  job Job @relation(fields: [recruiterId, jobKey], references: [recruiterId, key], onDelete: Cascade)
+  name String
+  email String
+  phone String @default("") @db.VarChar(30)
+  telegram String @default("") @db.VarChar(33)
+  linkedin String @default("") @db.VarChar(240)
+  skills String @default("") @db.VarChar(250)
+  salary String @default("") @db.VarChar(40)
+  cv String @default("") @db.VarChar(400)
+  stage String
+  createdAt DateTime @default(now())
+  events CandidateEvent[]
+  files CandidateFile[]
+  @@unique([recruiterId, email])
+  @@index([recruiterId, jobKey])
+}
+
+model CandidateEvent {
+  id String @id @default(uuid()) @db.Uuid
+  candidateId String @db.Uuid
+  candidate Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  stage String?
+  note String?
+  @@index([candidateId, createdAt])
+}
+
+model CandidateFile {
+  candidateId String @db.Uuid
+  candidate Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  kind String
+  extension String
+  bytes Bytes
+  @@id([candidateId, kind])
 }
