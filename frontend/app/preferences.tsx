@@ -1,5 +1,6 @@
 "use client";
 
+import {AccountPanel} from './account';
 import {useEffect,useState} from 'react';
 import {Globe, Monitor, Moon, Sun, UserRound, Check} from 'lucide-react';
 import {z} from 'zod';
@@ -191,6 +192,7 @@ export function Preferences({client}:{client:Client}){
       <div className="flex flex-wrap items-center gap-3"><button className="bg-violet-600 text-white font-semibold rounded-xl py-3 px-5 hover:bg-violet-700">{t('Save profile')}</button>{saved&&!failed&&<span role="status" className="flex gap-1 items-center text-emerald-600"><Check size={16}/>{t('Profile saved')}</span>}</div>
     </form>
     <div className="space-y-5 min-w-0">
+      <AccountPanel locale={prefs.lang}/>
       <section className={box}><h2 className="text-lg font-semibold">{t('Appearance')}</h2>
         <div className="grid grid-cols-3 gap-2">{modes.map((mode,i)=>{
           const Icon=[Sun,Moon,Monitor][i];
