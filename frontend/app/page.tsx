@@ -1,19 +1,25 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {Preferences,ThemeStyles,usePreferences} from './preferences';
 import { Settings, ChartColumn, ListChecks, ChevronLeft, ChevronRight, Columns3, GripVertical, Layers, LayoutDashboard, Users, Plus, Search, X, ArrowUpRight, Briefcase, CalendarDays, CircleCheck, Pencil } from "lucide-react";
 
-const stages = ["Applied", "Screening", "Interview", "Offer", "Hired"] as const;
-const colors = ["#8264ed", "#548cf4", "#ec9b45", "#df71ac", "#1eb293"];
+const stages = ['Applied','Screening','Interview','Offer','Hired','Rejected'] as const;
+const colors = ['#8264ed','#548cf4','#ec9b45','#df71ac','#1eb293','#e05267'];
 const schema = z.object({
   name: z.string().trim().min(2, "Enter at least two characters").max(80),
   email: z.string().trim().email("Enter a valid email address"),
   role: z.string().trim().min(2, "Enter a job title").max(80),
   stage: z.enum(stages),
+  phone: z.string().trim().max(30).refine(v=>!v || (/^\+?[0-9() .-]+$/.test(v) && /^\d{7,15}$/.test(v.replace(/\D/g,'')))).optional(),
+  telegram: z.string().trim().regex(/^(?:@?[a-zA-Z0-9_]{5,32})?$/).optional(),
+  linkedin: z.string().trim().max(240).regex(/^(?:https:\/\/(?:www\.)?linkedin\.com\/in\/[\w%-]+\/?)?$/i).optional(),
+  salary: z.string().trim().max(40).optional(),
+  skills: z.string().trim().max(250).optional(),
+  cv: z.string().trim().max(400).refine(v=>!v || (z.string().url().safeParse(v).success && /^https:\/\//i.test(v))).optional(),
 });
 type Candidate = z.infer<typeof schema>;
 const sample: Candidate[] = [
@@ -45,7 +51,7 @@ function useBackend() {
   const [status, setStatus] = useState('Connecting…');
   useEffect(() => {
     const controller = new AbortController();
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
+    const base = process.env.NEXT_PUBLIC_ACCOUNTS_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3011/api';
     fetch(base + '/health', {signal: controller.signal})
       .then(r => r.ok ? r.json() : null)
       .then(data => setStatus(data?.status === 'online' ? 'Online · v' + data.version : 'Offline'))
@@ -80,7 +86,8 @@ function NavIcon({index}:{index:number}){const Icon=navIcons[index];return <Icon
 
 export default function Home() {
   const client=usePreferences();
-  const {locale,t,prefs,initials,dark}=client;
+  const {locale,prefs,initials,dark}=client;
+  const t=(key:string)=>key==='Rejected'?({en:'Rejected',ru:'Отказ',uk:'Відмова',it:'Rifiutato'}[locale]??key):client.t(key);
   const pretty=(date:string)=>formatDay(date,locale);
   const errorText=(text?:string)=>text&&text.startsWith('Too ')?t('Check this field'):t(text??'');
   const [entries,setEntries]=useState<Entry[]>([]);
@@ -94,17 +101,38 @@ export default function Home() {
     const timer=setInterval(()=>setToday(iso(new Date())),60000);
     return ()=>clearInterval(timer);
   },[]);
-  function storePlan(next:Entry[]){
+  const [legacyPlan, setLegacyPlan] = useState<Entry[]>([]);
+
+  function storeGuestPlan(next: Entry[]) {
     setEntries(next);
-    try {localStorage.setItem(planKey,JSON.stringify(next));}
-    catch {setWarning('Browser storage is unavailable. Schedule changes are temporary.');}
+    try { localStorage.setItem(planKey, JSON.stringify(next)); }
+    catch { setWarning('Browser storage is unavailable. Schedule changes are temporary.'); }
   }
+
+  async function saveEntry(item: Entry) {
+    if (owner) return persist(rows, jobs, {agenda: [item]});
+    if (!loaded) return false;
+    storeGuestPlan([...entries.filter(entry => entry.id !== item.id), item]);
+    return true;
+  }
+
+  async function importLegacyPlan() {
+    if (!owner || saving) return;
+    const pending = legacyPlan.filter(item => !entries.some(entry => entry.id === item.id));
+    const batch = pending.slice(0, 50);
+    if (!batch.length || !confirm(words.importData + ' · ' + batch.length + '?')) return;
+    if (await persist(rows, jobs, {agenda: batch})) {
+      setLegacyPlan(pending.slice(batch.length));
+      setMessage(t('Saved') + ' · ' + batch.length);
+    }
+  }
+
   function editPlan(kind:Entry['kind'],item?:Entry,person?:Candidate){
     setProblem('');
     setDraft(item??{kind,id:'',date:view==='Calendar'&&!person?day:today,time:kind==='Interview'?'10:00':'',title:kind==='Interview'?t('Interview'):'',email:person?.email??'',done:false});
     planDialog.current?.showModal();
   }
-  function submitPlan(){
+  async function submitPlan(){
     if(!draft)return;
     const parsed=entrySchema.safeParse(draft);
     if(!parsed.success){setProblem('Enter a title and valid date.');return;}
@@ -115,7 +143,10 @@ export default function Home() {
         setProblem('Another interview starts at this time. Choose another time.');return;
       }
     }
-    storePlan(saved.id?entries.map(x=>x.id===saved.id?saved:x):[...entries,{...saved,id:crypto.randomUUID()}]);
+    if (!await saveEntry({...saved, id: saved.id || crypto.randomUUID()})) {
+      setProblem(words.failure);
+      return;
+    }
     setDay(saved.date);setScope(saved.done?'Completed':'Open');
     navigate(saved.kind==='Interview'?'Calendar':'Tasks');
     setMessage(t('Saved')+' · '+t(saved.kind));planDialog.current?.close();
@@ -131,7 +162,7 @@ export default function Home() {
     return list.length?list.map(e=>{
       const person=rows.find(r=>r.email===e.email);
       return <div key={e.id} className="flex items-center gap-3 py-3 border-t border-slate-100">
-        <input type="checkbox" aria-label={t('Complete')+' '+e.title} checked={e.done} className="size-4 shrink-0 accent-violet-600" onChange={()=>storePlan(entries.map(x=>x.id===e.id?{...x,done:!x.done}:x))}/>
+        <input type="checkbox" aria-label={t('Complete')+' '+e.title} checked={e.done} className="size-4 shrink-0 accent-violet-600" disabled={saving || (e.kind==="Interview" && !e.email)} onChange={()=>void saveEntry({...e,done:!e.done})}/>
         <button className="text-left flex-1 min-w-0 hover:text-violet-700" onClick={()=>editPlan(e.kind,e)}>
           <span className={'block font-semibold truncate '+(e.done?'line-through text-slate-400':'')}>{e.title}</span>
           <span className="block truncate text-xs text-slate-500 mt-1">{person?.name??t('General')} · {t(e.kind)}</span>
@@ -157,71 +188,205 @@ export default function Home() {
   const [warning, setWarning] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const {register, handleSubmit, reset, setError, formState: {errors}} = useForm<Candidate>({resolver: zodResolver(schema)});
-  useEffect(() => {
-
-    Promise.resolve().then(() => {
-      try {
-        const saved = localStorage.getItem(storageKey);
-        const people = saved ? z.array(schema).parse(JSON.parse(saved)) : sample;
-        const jobData = localStorage.getItem(jobsKey);
-        setJobs(withRoles(jobData ? z.array(jobSchema).parse(JSON.parse(jobData)) : [], people));
-        setRows(people);
-        const local=iso(new Date());setToday(local);setDay(local);
+  type EventRow={createdAt:string;stage:string|null;note:string|null};
+  type Owner={id:string;email:string};
+  const [note,setNote]=useState('');
+  const [owner,setOwner]=useState<Owner|null>(null);
+  const [loaded,setLoaded]=useState(false);
+  const [saving,setSaving]=useState(false);
+  type Workspace={recruiter:Owner;revision:number;agenda:Entry[];jobs:Job[];rows:(Candidate & AttachmentInfo & {events:EventRow[]})[]};
+  const [attachments,setAttachments]=useState<Record<string,AttachmentInfo>>({});
+  const activeFiles=editing && attachments[editing.email];
+  const [logs,setLogs]=useState<Record<string,EventRow[]>>({});
+  const history=editing?logs[editing.email]??[]:[];
+  const revision=useRef(0), writing=useRef(false);
+  const endpoint=(process.env.NEXT_PUBLIC_ACCOUNTS_API_URL||process.env.NEXT_PUBLIC_API_URL||'http://localhost:3011/api')+'/auth/workspace';
+  const pick=(en:string,ru:string,uk:string,it:string)=>({en,ru,uk,it}[locale]??en);
+  const words={
+    note:pick('Comment','Комментарий','Коментар','Commento'),history:pick('History','История','Історія','Cronologia'),
+    remove:pick('Delete candidate','Удалить кандидата','Видалити кандидата','Elimina candidato'),
+    importData:pick('Import from this browser','Импортировать из браузера','Імпортувати з браузера','Importa dal browser'),
+    refresh:pick('Refresh','Обновить','Оновити','Aggiorna'),
+    failure:pick('Cannot sync. Refresh and check your account.','Нет синхронизации. Обнови страницу и проверь вход.','Немає синхронізації. Онови сторінку й перевір вхід.','Sincronizzazione non riuscita. Aggiorna e verifica l’accesso.'),
+    empty:pick('No new records','Нет новых записей','Немає нових записів','Nessun nuovo dato'),
+    conflict:pick('Data changed. Refresh before saving.','Данные изменились. Обнови страницу перед сохранением.','Дані змінилися. Онови сторінку перед збереженням.','Dati modificati. Aggiorna la pagina.')
+  };
+  const applyWorkspace = useCallback((data: Workspace) => {
+    setEntries(z.array(entrySchema).parse(data.agenda));
+    revision.current=data.revision;setOwner(data.recruiter);setJobs(data.jobs);
+    setLogs(Object.fromEntries(data.rows.map(r=>[r.email,r.events])));
+    setAttachments(Object.fromEntries(data.rows.map(r=>[r.email,{id:r.id,files:r.files}])));
+    setRows(z.array(schema).parse(data.rows));
+  }, [setAttachments, setRows, setJobs, setLogs, setOwner, revision]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const resetSession=()=>location.reload();
+    const channel=new BroadcastChannel('recruitflow-session');channel.onmessage=resetSession;
+    async function load(){
+      const local=iso(new Date());setToday(local);setDay(local);
+      const response=await fetch(endpoint,{credentials:'include',cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(10000)])});
+      if(response.ok){
+        const data:Workspace=await response.json();if(controller.signal.aborted)return;
+        applyWorkspace(data);
+        try {
+          const raw = localStorage.getItem(planKey + '.' + data.recruiter.id);
+          const older = z.array(entrySchema).parse(JSON.parse(raw ?? '[]'));
+          setLegacyPlan(older.filter(item => !data.agenda.some(entry => entry.id === item.id)));
+        } catch {
+          setWarning('Cannot read the old calendar in this browser.');
+        }
+      }else if(response.status===401||response.status===404){
+        if(controller.signal.aborted)return;
+        setOwner(null);setLogs({});
+        if(response.status===404){
+          const session=await fetch(endpoint.replace(/workspace$/,'me'),{credentials:'include',cache:'no-store',signal:controller.signal});
+          if(session.status!==401)throw Error();
+        }
+        const saved=localStorage.getItem(storageKey),jobData=localStorage.getItem(jobsKey);
+        const people=saved?z.array(schema).parse(JSON.parse(saved)):sample;
+        setJobs(withRoles(jobData?z.array(jobSchema).parse(JSON.parse(jobData)):[],people));setRows(people);
         const data=localStorage.getItem(planKey);
-        const schedule=data!==null?z.array(entrySchema).parse(JSON.parse(data)):demoPlan(local,people);
-        setEntries(schedule);
-        if(data===null)localStorage.setItem(planKey,JSON.stringify(schedule));
-      } catch {setWarning('Could not load saved candidates. Showing sample data.');}
-    });
-  }, []);
-  function navigate(next: string, stage = '', title = '') {
-    setRole(title); setMessage('');
-    setView(next); setQuery(''); setFilter(stage);
+        setEntries(data?z.array(entrySchema).parse(JSON.parse(data)):demoPlan(local,people));
+      }else throw Error();
+      setLoaded(true);
+    }
+    void load().catch(()=>{if(!controller.signal.aborted){setRows([]);setJobs([]);setWarning(words.failure)}});
+    return ()=>{controller.abort();channel.close()};
+  },[applyWorkspace, endpoint, words.failure]);
+  function navigate(next:string,stage='',title=''){
+    setRole(title);setMessage('');setView(next);setQuery('');setFilter(stage);
   }
-  function openForm(row: Candidate | null) {
-    setEditing(row);
-    reset(row ?? {name:'', email:'', role, stage:stages.find(s=>s===filter) ?? 'Applied'});
+  function openForm(row:Candidate|null){
+    if(!loaded||writing.current)return;
+    setEditing(row);setNote('');
+    reset({phone:'',telegram:'',linkedin:'',salary:'',skills:'',cv:'',
+      ...(row ?? {name:'',email:'',role,stage:stages.find(s=>s===filter)??'Applied'})});
     dialog.current?.showModal();
   }
-  function save(data: Candidate) {
-    if (rows.some(r => r !== editing && r.email.toLowerCase() === data.email.toLowerCase())) {
-      setError('email', {message:'This email is already in use'}); return;
-    }
-    if (jobs.some(j=>!j.open && equalTitle(j.title,data.role)) && (!editing || !equalTitle(editing.role,data.role))) {
-      setError('role',{message:'This job is closed. Reopen it in Jobs first.'});return;
-    }
-    const next = editing ? rows.map(r => r === editing ? data : r) : [data, ...rows];
-    const linked = withRoles(jobs,next);
-    if(editing && editing.email!==data.email)storePlan(entries.map(e=>e.email===editing.email?{...e,email:data.email}:e));
-    persist(next,linked);
-    if (view !== 'Pipeline') navigate('Candidates');
-    else if (role && !equalTitle(role,data.role)) setRole('');
-    setMessage(t('Saved')+' · '+data.name);
-    dialog.current?.close();
+  type WorkspaceEdit = { previous?: string; comment?: string; remove?: string; agenda?: Entry[] };
+  async function persist(next: Candidate[], positions: Job[], edit: WorkspaceEdit = {}) {
+    const {previous, comment, remove, agenda} = edit;
+    if(!loaded||writing.current)return false;
+    writing.current=true;setSaving(true);setMessage('');setWarning('');
+    try{
+      if(!owner){
+        localStorage.setItem(storageKey,JSON.stringify(next));localStorage.setItem(jobsKey,JSON.stringify(positions));
+        setRows(next);setJobs(positions);return true;
+      }
+      const changes=next.filter(r=>!rows.includes(r)).map(r=>({...r,previous,note:comment?.trim()||undefined}));
+      const payload={owner:owner.id,revision:revision.current,agenda,rows:changes,jobs:positions.filter(j=>!jobs.includes(j)),remove};
+      const response=await fetch(endpoint,{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
+      if(response.status===409){setWarning(words.conflict);return false}
+      if(!response.ok)throw Error();
+      const result=await fetch(endpoint,{credentials:'include',cache:'no-store',signal:AbortSignal.timeout(10000)});
+      if(!result.ok)throw Error();
+      const updated:Workspace=await result.json();if(updated.recruiter.id!==owner.id)throw Error();
+      applyWorkspace(updated);return true;
+    }catch{setWarning(words.failure);return false}
+    finally{writing.current=false;setSaving(false)}
   }
-  function persist(next:Candidate[],positions:Job[]) {
-    setRows(next); setJobs(positions);
-    try {
-      localStorage.setItem(storageKey,JSON.stringify(next));
-      localStorage.setItem(jobsKey,JSON.stringify(positions));
-      setWarning('');
+  async function save(data:Candidate){
+    if(owner)data.email=data.email.toLowerCase();
+    if(rows.some(r=>r!==editing&&r.email.toLowerCase()===data.email.toLowerCase())){setError('email',{message:'This email is already in use'});return}
+    if(jobs.some(j=>!j.open&&equalTitle(j.title,data.role))&&(!editing||!equalTitle(editing.role,data.role))){setError('role',{message:'This job is closed. Reopen it in Jobs first.'});return}
+    const next=editing?rows.map(r=>r===editing?data:r):[data,...rows];
+    if(!await persist(next,withRoles(jobs,next),{previous:editing?.email, comment:note}))return;
+    if(!owner&&editing&&editing.email!==data.email)storeGuestPlan(entries.map(e=>e.email===editing.email?{...e,email:data.email}:e));
+    if(view!=='Pipeline')navigate('Candidates');else if(role&&!equalTitle(role,data.role))setRole('');
+    setMessage(t('Saved')+' · '+data.name);dialog.current?.close();
+  }
+  async function removePerson(person:Candidate){
+    if(!confirm(words.remove+' — '+person.name+' ('+person.email+')?'))return;
+    if(await persist(rows.filter(r=>r!==person),jobs,{remove:person.email})){
+      if (!owner) storeGuestPlan(entries.map(e=>e.email===person.email?{...e,email:''}:e));
+      dialog.current?.close();setMessage(t('Saved'));
     }
-    catch {setWarning('Browser storage unavailable. Changes will be lost on reload.');}
   }
-  function move(row:Candidate,stage:Candidate['stage']) {
-    if(row.stage===stage) return;
-    persist(rows.map(person=>person===row?{...person,stage}:person),jobs);
-    setMessage(row.name+' → '+t(stage));
+  async function move(row:Candidate,stage:Candidate['stage']){
+    if(row.stage!==stage&&await persist(rows.map(r=>r===row?{...r,stage}:r),jobs,{previous:row.email}))setMessage(row.name+' → '+t(stage));
   }
-  function addJob(job:Job) {
-    if(jobs.some(j=>equalTitle(j.title,job.title))) {
-      jobForm.setError('title',{message:'A job with this title already exists'});return;
+  async function addJob(job:Job){
+    if(jobs.some(j=>equalTitle(j.title,job.title))){jobForm.setError('title',{message:'A job with this title already exists'});return}
+    if(await persist(rows,[job,...jobs])){jobDialog.current?.close();setMessage(t('Added')+' · '+job.title)}
+  }
+  const importBox=useRef<HTMLDialogElement>(null);
+  const [batch,setBatch]=useState<{people:Candidate[];positions:Job[];duplicates:number;closed:number;invalid:number;stored:number;demoOnly?:boolean}|null>(null);
+  const [examples,setExamples]=useState(false);
+  const demoLabel=pick('Preview demo candidates','Посмотреть демо-кандидатов','Переглянути демо-кандидатів','Anteprima candidati demo');
+  function previewDemo(){
+    if(!owner||saving)return;
+    setWarning('');setMessage('');setExamples(true);
+    setBatch({people:[],positions:[],duplicates:0,closed:0,invalid:0,stored:0,demoOnly:true});
+    importBox.current?.showModal();
+  }
+  function importLocal(){
+    if(!owner||saving)return;
+    setWarning('');setMessage('');setExamples(false);setBatch(null);
+    try{
+      const raw=z.array(z.unknown()).parse(JSON.parse(localStorage.getItem(storageKey)??'[]'));
+      const saved=z.array(z.unknown()).parse(JSON.parse(localStorage.getItem(jobsKey)??'[]'));
+      let duplicates=0,closed=0,invalid=0;
+      const people:Candidate[]=[],positions:Job[]=[];
+      const used=new Set(rows.map(r=>r.email.toLowerCase()));
+      for(const value of saved){
+        const result=jobSchema.safeParse(value);
+        if(!result.success){invalid++;continue}
+        const job=result.data;
+        if(![...jobs,...positions].some(j=>equalTitle(j.title,job.title)))positions.push(job);
+      }
+      for(const value of raw){
+        const result=schema.safeParse(value);
+        if(!result.success||result.data.email.length>254){invalid++;continue}
+        const r=result.data,key=r.email.toLowerCase();
+        if(![r.phone,r.telegram,r.linkedin,r.cv,r.salary,r.skills].some(Boolean) &&
+          sample.some(s=>s.email===key && s.name===r.name && s.role===r.role && s.stage===r.stage))continue;
+        if(used.has(key)){duplicates++;continue}
+        if([...jobs,...positions].some(j=>!j.open&&equalTitle(j.title,r.role))){closed++;continue}
+        used.add(key);people.push(r);
+      }
+      setBatch({people,positions,duplicates,closed,invalid,stored:raw.length});
+    }catch{setWarning(t('Storage unavailable'))}
+    importBox.current?.showModal();
+  }
+  const custom=batch?.people??[];
+  const demoRows=sample.filter(s=>![...rows,...custom].some(r=>r.email.toLowerCase()===s.email)&&![...jobs,...(batch?.positions??[])].some(j=>!j.open&&equalTitle(j.title,s.role)));
+  const incoming=examples?[...custom,...demoRows]:custom;
+  const extraJobs=(batch?.positions??[]).filter(j=>!sample.some(s=>equalTitle(s.role,j.title))||incoming.some(r=>equalTitle(r.role,j.title))||j.location!=='Remote'||!j.open);
+  const combined=withRoles([...jobs,...extraJobs],incoming);
+  const newJobs=combined.slice(jobs.length);
+  async function confirmImport(){
+    if(!owner||!batch||saving||(!incoming.length&&!newJobs.length))return;
+    if(await persist([...incoming,...rows],combined)){
+      importBox.current?.close();setBatch(null);setExamples(false);
+      navigate('Candidates');setMessage(t('Saved')+' · '+t('Candidates')+' '+incoming.length+' · '+t('Jobs')+' '+newJobs.length);
     }
-    persist(rows,[job,...jobs]); jobDialog.current?.close();
-    setMessage(t('Added')+' · '+job.title);
   }
+  const importPanel=<dialog ref={importBox} aria-labelledby="import-title" className="m-auto w-[min(500px,94vw)] rounded-2xl p-6 text-slate-900 backdrop:bg-slate-950/50">
+    <div className="flex items-center justify-between gap-3"><h2 id="import-title" className="font-bold text-xl">{batch?.demoOnly?demoLabel:words.importData}</h2><button aria-label={t('Close')} onClick={()=>importBox.current?.close()}><X size={20}/></button></div>
+    <p className="text-sm text-slate-500 break-all mb-4">{owner?.email}</p>
+    {batch&&<div className="space-y-4 text-sm">
+      {batch.demoOnly?<p>{pick('Only fictional candidates will be added after confirmation.','После подтверждения добавятся только вымышленные кандидаты.','Після підтвердження додадуться лише вигадані кандидати.','Dopo la conferma saranno aggiunti solo candidati fittizi.')}</p>:<div className="rounded-xl bg-slate-50 p-4 space-y-1">
+        <b>{pick('New personal records','Новые собственные записи','Нові власні записи','Nuovi candidati personali')} · {custom.length}</b>
+        <p>{pick('Saved in browser','Сохранено в браузере','Збережено у браузері','Salvati nel browser')} · {batch.stored}</p>
+        {batch.duplicates>0&&<p>{pick('Duplicates','Дубликаты','Дублікати','Duplicati')} · {batch.duplicates}</p>}
+        {batch.closed>0&&<p>{pick('Closed jobs','Закрытые вакансии','Закриті вакансії','Posizioni chiuse')} · {batch.closed}</p>}
+        {batch.invalid>0&&<p>{pick('Invalid records','Ошибки формата','Помилки формату','Dati non validi')} · {batch.invalid}</p>}
+        {!custom.length&&<p className="text-slate-600">{pick('Try the browser and profile where you added the candidate.','Если ты добавлял кандидата в Edge, открой CRM в том же профиле Edge. Встроенный браузер VS Code хранит записи отдельно.','Якщо ти додавав кандидата в Edge, відкрий CRM у тому самому профілі Edge. Браузер VS Code зберігає записи окремо.','Apri lo stesso browser e profilo usato per aggiungere il candidato.')}</p>}
+      </div>}
+      {!batch.demoOnly&&demoRows.length>0&&<label className="flex gap-3 items-center cursor-pointer font-medium"><input type="checkbox" className="size-4 accent-violet-600" checked={examples} onChange={e=>setExamples(e.target.checked)}/>{pick('Include demo candidates','Добавить демо-кандидатов','Додати демо-кандидатів','Includi candidati demo')} · {demoRows.length}</label>}
+      <div className="max-h-44 overflow-y-auto break-words">{incoming.map(r=><p key={r.email} className="py-1 border-b border-slate-100">{r.name} · {r.role} · {t(r.stage)}</p>)}{newJobs.length>0&&<p className="mt-2 text-slate-500">{t('Jobs')} · {newJobs.map(j=>j.title).join(', ')}</p>}</div>
+      <button className={primary+' w-full disabled:opacity-40'} disabled={saving||(!incoming.length&&!newJobs.length)} onClick={confirmImport}>{saving?'…':pick('Import','Импортировать','Імпортувати','Importa')} · {t('Candidates')} {incoming.length} · {t('Jobs')} {newJobs.length}</button>
+    </div>}
+    {warning&&<p role="alert" className="text-rose-600 mt-3">{warning}</p>}
+  </dialog>;
   const counts = stages.map(s => rows.filter(r => r.stage === s).length);
-  const visible = rows.filter(r => (!role || equalTitle(role,r.role)) && (!filter || filter === r.stage) && [r.name,r.role,r.email].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const term = query.trim().toLowerCase();
+  const visible = rows.filter(r => {
+    if ((role && !equalTitle(role,r.role)) || (filter && filter!==r.stage)) return false;
+    const searchable = [r.name,r.role,r.email,r.skills,r.phone,r.telegram,r.linkedin,r.salary];
+    return searchable.some(value=>value?.toLowerCase().includes(term)) ||
+      (/^\d+$/.test(term) && r.phone?.replace(/\D/g,'').includes(term));
+  });
   const first=day?day.slice(0,7)+'-01':'2000-01-01';
   const gridStart=offset(first,-((dayDate(first).getDay()+6)%7));
   function shiftMonth(n:number){const d=dayDate(first);d.setMonth(d.getMonth()+n);if(d.getFullYear()>=1900&&d.getFullYear()<=9999)setDay(iso(d))}
@@ -235,6 +400,31 @@ export default function Home() {
     {name:'In interview', value:counts[2], icon:CalendarDays},
     {name:'Hired', value:counts[4], icon:CircleCheck},
   ];
+  const [preview,setPreview]=useState<Candidate[]|null>(null);
+  const [readError,setReadError]=useState(false);
+  useEffect(()=>{
+    if(loaded||!warning||status.startsWith('Online'))return;
+    const timer=setInterval(async()=>{
+      try{
+        const res=await fetch(endpoint,{cache:'no-store',credentials:'include',signal:AbortSignal.timeout(3000)});
+        if(res.ok||res.status===401)location.reload();
+      }catch{/* Wait for the local server. */}
+    },5000);
+    return ()=>clearInterval(timer);
+  },[loaded,warning,status,endpoint]);
+  if(!loaded)return <main lang={locale} className="min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center p-5">
+    <section className={panel+' w-full max-w-lg p-7 space-y-5'}>
+      <div className="flex items-center gap-2 font-bold text-xl"><Layers className="bg-violet-600 rounded-xl p-2 text-white" size={36}/>RecruitFlow</div>
+      <h1 role="status" className="font-semibold text-xl">{warning?pick('Workspace unavailable','Не удалось загрузить данные','Не вдалося завантажити дані','Dati non disponibili'):pick('Connecting…','Подключение…','Підключення…','Connessione…')}</h1>
+      {warning && <><p className="text-slate-600">{pick('Check the server connection. You can review local candidates below.','Проверь подключение к серверу. Ниже можно посмотреть записи из этого браузера.','Перевір підключення до сервера. Нижче можна переглянути записи з браузера.','Verifica il server. Puoi vedere i candidati salvati nel browser.')}</p>
+      <div className="flex flex-wrap items-center gap-4"><button className={primary} onClick={()=>location.reload()}>{words.refresh}</button>
+      <button className="font-semibold text-violet-700" onClick={()=>{
+        try{setPreview(z.array(schema).parse(JSON.parse(localStorage.getItem(storageKey)??'[]')));setReadError(false)}catch{setReadError(true)}
+      }}>{pick('View local candidates','Показать местные записи','Показати локальні записи','Mostra candidati locali')}</button></div>
+      {readError&&<p role="alert">{t('Storage unavailable')}</p>}
+      {preview&&<div><h2 className="font-bold">{t('Candidates')} · {preview.length}</h2><ul className="max-h-64 overflow-y-auto">{preview.map(r=><li key={r.email} className="border-t border-slate-100 py-2 break-words"><b>{r.name}</b> · {r.role} · {t(r.stage)}</li>)}</ul></div>}</>}
+    </section>
+  </main>;
   return <div lang={locale} className={'rf flex min-h-screen flex-col md:flex-row font-sans text-sm [&_button]:cursor-pointer '+(dark?'night':'')}>
     <ThemeStyles/>
     <aside className="bg-[#191a30] text-white p-5 md:w-60 md:shrink-0 flex flex-col gap-5 md:gap-6">
@@ -249,11 +439,34 @@ export default function Home() {
     </aside>
     <main className="w-full min-w-0 max-w-7xl mx-auto px-4 py-7 lg:p-10 space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4">
-        <div><h1 className="text-3xl font-bold tracking-tight">{t(overview?'Hiring overview':view)}</h1><p className="mt-1 text-slate-500">{t('Demo workspace · Saved in this browser only')}</p></div>
+        <div><h1 className="text-3xl font-bold tracking-tight">{t(overview?'Hiring overview':view)}</h1>
+          <p className="mt-1 text-slate-500" aria-live="polite">{saving||!loaded?'…':owner?owner.email+' · PostgreSQL':t('Demo workspace · Saved in this browser only')}</p>
+          {owner && view==='Settings' && <button className="mt-3 text-violet-700 font-semibold" disabled={saving} onClick={importLocal}>{words.importData}</button>}
+          {warning && <button className="text-violet-700 underline" onClick={()=>location.reload()}>{words.refresh}</button>}
+        </div>
         {view==='Calendar'?<button className={primary} onClick={()=>editPlan('Interview')}><Plus size={18}/>{t('Schedule interview')}</button>:view==='Tasks'?<button className={primary} onClick={()=>editPlan('Task')}><Plus size={18}/>{t('Add task')}</button>:(view==='Analytics'||view==='Settings')?null:view==='Jobs'?<button className={primary} onClick={()=>{jobForm.reset();jobDialog.current?.showModal()}}><Plus size={18}/>{t('Add job')}</button>:<button onClick={()=>openForm(null)} className={primary}><Plus size={18}/>{t('Add candidate')}</button>}
       </header>
+      {owner && importPanel}
+      {(overview||view==='Candidates') && (!owner||rows.length===0) && <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-violet-200 bg-violet-50 p-5 text-violet-950">
+        <div className="max-w-xl">
+          <h2 className="font-semibold text-base">{owner?pick('Your candidate list is empty','В аккаунте пока нет кандидатов','В обліковому записі ще немає кандидатів','Non ci sono ancora candidati'):pick('Working in demo mode','Ты в деморежиме','Ти в деморежимі','Modalità demo')}</h2>
+          <p className="mt-1 text-sm leading-relaxed">{owner?pick('Review records from this browser before importing. The local copy stays here.','Проверь записи из этого браузера перед импортом. Копия останется в браузере.','Перевір записи з цього браузера перед імпортом. Копія залишиться в браузері.','Verifica i dati prima di importarli. La copia locale resta nel browser.'):pick('Sign in to import your candidates from this browser.','Войди в аккаунт, чтобы перенести своих кандидатов из этого браузера.','Увійди, щоб перенести своїх кандидатів із цього браузера.','Accedi per importare i tuoi candidati da questo browser.')}</p>
+        </div>
+        {owner&&sample.some(s=>!jobs.some(j=>!j.open&&equalTitle(j.title,s.role)))&&<button type="button" className="rounded-xl border border-violet-300 bg-white px-4 py-2 text-violet-700 font-semibold hover:bg-violet-50 disabled:opacity-50" disabled={saving} onClick={previewDemo}>{demoLabel}</button>}
+        <button type="button" className={primary} disabled={saving} onClick={()=>owner?importLocal():navigate('Settings')}>{owner?words.importData:pick('Sign in','Войти','Увійти','Accedi')}</button>
+      </section>}
       {view==='Settings'&&<Preferences client={client}/>}
       {client.failed&&<p role="alert">{t('Storage unavailable')}</p>}
+      {owner && legacyPlan.length > 0 && (view==='Calendar' || view==='Tasks') &&
+        <section className={panel+' p-4'}>
+          <details>
+            <summary>{t('Calendar')} · {words.importData} ({legacyPlan.length})</summary>
+            <ul className="my-3 max-h-44 overflow-auto">
+              {legacyPlan.map(item => <li key={item.id}>{item.date} {item.time} · {item.title} {item.email}</li>)}
+            </ul>
+            <button className={primary} disabled={saving} onClick={importLegacyPlan}>{words.importData}</button>
+          </details>
+        </section>}
       {warning && <p role="alert">{t(warning)}</p>}
       {message && <div role="status" className="flex justify-between rounded-xl bg-emerald-50 text-emerald-900 p-3"><span>{message}</span><button aria-label={t('Close')} onClick={()=>setMessage('')}><X size={16}/></button></div>}
       {(view==='Candidates'||view==='Pipeline') && <div className="flex gap-3 flex-wrap items-center justify-between">
@@ -340,30 +553,87 @@ export default function Home() {
             <div className="flex gap-5 text-slate-600"><span>{t('Candidates')} <b>{people.length}</b></span><span>{t('In interview')} <b>{people.filter(r=>r.stage==='Interview').length}</b></span></div>
             <div className="flex gap-3 justify-between border-t border-slate-100 pt-4 flex-wrap">
               <button className="text-violet-700 font-semibold" onClick={()=>navigate('Candidates','',job.title)}>{t('View candidates')} →</button>
-              <button className="text-slate-500 hover:text-slate-900" onClick={()=>{persist(rows,jobs.map(j=>j===job?{...j,open:!j.open}:j));setMessage(job.title+' · '+t(job.open?'Closed':'Active'))}}>{t(job.open?'Close job':'Reopen job')}</button>
+              <button disabled={saving} className="text-slate-500 hover:text-violet-700" onClick={async()=>{if(await persist(rows,jobs.map(j=>j===job?{...j,open:!j.open}:j)))setMessage(job.title+' · '+t(job.open?'Closed':'Active'))}}>{t(job.open?'Close job':'Reopen job')}</button>
             </div>
           </article>
         })}
       </section>}
-      {view==='Pipeline' && <section>
-        <p className="mb-4 text-slate-500">{t('Drag a card or choose a new stage on the card.')}</p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 items-stretch gap-3">
+      {view==='Pipeline' && <section className="min-w-0" aria-label={t('Pipeline')}>
+        <div className="flex flex-wrap items-center gap-3 mb-4">
+          <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 focus-within:ring-2 focus-within:ring-violet-400">
+            <Search size={16} className="text-slate-500"/>
+            <input type="search" value={query} onChange={e=>setQuery(e.target.value)} className="w-48 max-w-[60vw] bg-transparent outline-none"
+              placeholder={t('Search candidates')} aria-label={t('Search candidates')}/>
+          </label>
+          <span aria-live="polite" className="font-semibold">{t('Candidates')} · {visible.length}</span>
+          {(query||role||filter) && <button className="inline-flex items-center gap-1 text-violet-700" onClick={()=>navigate('Pipeline')}>
+            <X size={15}/>{pick('Clear filters','Сбросить фильтры','Скинути фільтри','Azzera filtri')}</button>}
+          <span className="ml-auto text-xs text-slate-500">{t('Drag a card or choose a new stage on the card.')}</span>
+        </div>
+        <div className="flex flex-wrap gap-2 mb-4">
+          {stages.map((stage,i)=><button key={stage} disabled={!!term && !stageTotals[i]}
+            className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-medium hover:border-violet-400 disabled:opacity-50"
+            onClick={()=>{
+              const lane = document.getElementById('lane-'+stage);
+              const board = lane?.parentElement;
+              if (lane && board) board.scrollBy({left: lane.getBoundingClientRect().left - board.getBoundingClientRect().left});
+            }}>
+            <span className="size-2 rounded-full" style={{background:colors[i]}}/>{t(stage)} <b>{stageTotals[i]}</b>
+          </button>)}
+        </div>
+        {term && !visible.length && <p className={panel+' p-8 text-center'}>{t('No candidates')}</p>}
+        <div className="flex min-w-0 gap-4 overflow-x-auto snap-x snap-proximity pb-4" tabIndex={0} aria-label={t('Hiring pipeline')}>
           {stages.map((stage,i)=>{
             const people=visible.filter(r=>r.stage===stage);
-            return <div key={stage} className={'rounded-2xl border p-2.5 min-h-36 '+(target===stage?'bg-violet-100 border-violet-400':'bg-slate-200/60 border-transparent')}
-              onDragOver={e=>{if(dragged.current){e.preventDefault();setTarget(stage)}}}
-              onDrop={e=>{e.preventDefault();if(dragged.current)move(dragged.current,stage);dragged.current=null;setTarget('')}}>
-              <h2 className="flex items-center gap-2 px-1 py-2 mb-2 font-semibold"><span className="size-2 rounded-full" style={{background:colors[i]}}/>{t(stage)}<span className="text-slate-500 ml-auto">{people.length}</span></h2>
-              {people.map(r=><article key={r.email} draggable onDragStart={e=>{dragged.current=r;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain','RecruitFlow')}} onDragEnd={()=>{dragged.current=null;setTarget('')}} className={panel+' cursor-grab p-3 mb-3'}>
-                <div className="flex items-center justify-between mb-3"><span className="size-8 rounded-full grid place-items-center text-xs font-bold" style={{background:colors[i]+'22'}}>{r.name.slice(0,1).toUpperCase()}</span><GripVertical size={17} className="text-slate-400"/></div>
-                <button className="text-left font-semibold hover:text-violet-700 break-all" onClick={()=>openForm(r)}>{r.name}</button>
-                <p className="text-xs mt-1 text-slate-500 break-words">{r.role}</p>
-                <select aria-label={t('Stage')+' '+r.name} className="mt-4 border-t border-slate-100 w-full py-2 text-xs text-slate-600" value={r.stage} onChange={e=>move(r,e.target.value as Candidate['stage'])}>
-                  {stages.map(s=><option key={s} value={s}>{t(s)}</option>)}
-                </select>
-              </article>)}
-              {!people.length && <p className="text-xs text-slate-500 text-center py-5 border border-dashed border-slate-300 rounded-xl">{t('No candidates')}</p>}
-            </div>
+            if(term && !people.length)return null;
+            return <section id={'lane-'+stage} key={stage} aria-label={t(stage)}
+              className={'w-[88%] sm:w-[280px] shrink-0 snap-start rounded-2xl border p-2.5 min-h-48 '+(target===stage?'bg-violet-100 border-violet-400':'bg-slate-200/60 border-transparent')}
+              style={{borderTop:'3px solid '+colors[i]}}
+              onDragOver={e=>{if(dragged.current&&!saving){e.preventDefault();setTarget(stage)}}}
+              onDrop={e=>{e.preventDefault();if(dragged.current&&!saving)void move(dragged.current,stage);dragged.current=null;setTarget('')}}>
+              <h2 className="flex items-center gap-2 px-1 py-2 mb-2 font-semibold">
+                {t(stage)}<span className="rounded-full bg-white px-2 py-0.5 text-xs tabular-nums">{people.length}</span>
+                <button aria-label={t('Add candidate')+' · '+t(stage)} disabled={saving} title={t('Add candidate')+' · '+t(stage)}
+                  className="ml-auto rounded-lg p-1 hover:bg-white" onClick={()=>{openForm(null);reset({name:'',email:'',role,stage,phone:'',telegram:'',linkedin:'',salary:'',skills:'',cv:''})}}><Plus size={17}/></button>
+              </h2>
+              {people.map(r=>{
+                const pending=sorted.filter(item=>item.email===r.email&&!item.done);
+                const interview=pending.find(item=>item.kind==='Interview');
+                const todos=pending.filter(item=>item.kind==='Task');
+                const overdue=todos.some(item=>item.date<today);
+                const tags=r.skills?.split(/[,;]/).map(tag=>tag.trim()).filter(Boolean)??[];
+                const hasCV=r.cv || attachments[r.email]?.files?.some(f=>f.kind==='resume');
+                return <article key={r.email} draggable={!saving} onDragStart={e=>{dragged.current=r;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',stage)}}
+                  onDragEnd={()=>{dragged.current=null;setTarget('')}} className={panel+' mb-3 p-3.5 cursor-grab transition-shadow hover:shadow-md active:cursor-grabbing'}>
+                  <div className="flex items-center gap-2.5">
+                    <button className="min-w-0 flex-1 flex items-center gap-2.5 text-left hover:text-violet-700" onClick={()=>openForm(r)}>
+                      <span className="rf-avatar grid size-10 shrink-0 place-items-center rounded-xl font-semibold text-xs" style={{background:colors[i]+'25',color:'#31304a'}}>
+                        {r.name.trim().split(/\s+/).slice(0,2).map(n=>n[0]).join('').toUpperCase()}
+                      </span>
+                      <span className="min-w-0"><strong className="block break-words font-semibold">{r.name}</strong><span className="block break-words mt-0.5 text-xs text-slate-500">{r.role}</span></span>
+                    </button>
+                    <GripVertical size={16} className="text-slate-400"/>
+                  </div>
+                  {(tags.length>0||hasCV||r.salary) && <div className="flex flex-wrap gap-1.5 mt-3 text-xs">
+                    {hasCV && <button onClick={()=>openForm(r)} className="rounded-md px-2 py-1 bg-violet-50 text-violet-700 font-semibold">CV ↗</button>}
+                    {r.salary && <span className="max-w-full break-words rounded-md px-2 py-1 bg-slate-100 text-slate-600">{r.salary}</span>}
+                    {tags.slice(0,3).map((tag,j)=><span key={j} className="max-w-full break-words rounded-md px-2 py-1 bg-slate-100 text-slate-600">{tag}</span>)}
+                    {tags.length>3 && <button onClick={()=>openForm(r)}>+{tags.length-3}</button>}
+                  </div>}
+                  {interview && <button className="mt-3 flex w-full items-center gap-2 rounded-lg bg-violet-50 px-2 py-2 text-xs text-violet-700" onClick={()=>editPlan('Interview',interview)}>
+                    <CalendarDays size={14}/>{pretty(interview.date)} · {interview.time}</button>}
+                  <div className="mt-3 flex items-center gap-2 border-t border-slate-100 pt-2.5">
+                    <select disabled={saving} aria-label={t('Stage')+' '+r.name} className="min-w-0 flex-1 cursor-pointer rounded-lg border border-slate-200 px-2 py-2 text-xs text-slate-600" value={r.stage}
+                      onChange={e=>{const next=stages.find(s=>s===e.target.value);if(next)void move(r,next)}}>
+                      {stages.map(s=><option key={s} value={s}>{t(s)}</option>)}
+                    </select>
+                    <button title={t('Interview')+' · '+r.name} aria-label={t('Interview')+' · '+r.name} onClick={()=>editPlan('Interview',undefined,r)} className="p-2 text-slate-500 rounded-lg hover:bg-violet-50 hover:text-violet-700"><CalendarDays size={16}/></button>
+                    <button title={(todos[0]?.title??t('Task'))+' · '+r.name} aria-label={t('Task')+' · '+r.name} onClick={()=>editPlan('Task',todos[0],r)} className={'flex gap-1 items-center p-2 text-xs rounded-lg hover:bg-violet-50 '+(overdue?'text-rose-600':'text-slate-500')}><ListChecks size={16}/>{todos.length||''}</button>
+                  </div>
+                </article>;
+              })}
+              {!people.length && <p className="text-xs text-slate-500 text-center py-8 border border-dashed border-slate-300 rounded-xl">{t('No candidates')}</p>}
+            </section>;
           })}
         </div>
       </section>}
@@ -393,26 +663,147 @@ export default function Home() {
         <label className="block font-medium">{t('Date')}<input type="date" min="1900-01-01" max="9999-12-31" className={input} value={draft.date} required onChange={e=>setDraft({...draft,date:e.target.value})}/></label>
         {draft.kind==='Interview'&&<label className="block font-medium">{t('Start time (local)')}<input type="time" className={input} required value={draft.time} onChange={e=>setDraft({...draft,time:e.target.value})}/></label>}
         {problem && <p role="alert" className="text-rose-600">{t(problem)}</p>}
-        <button className={primary+' w-full'}>{t('Save '+draft.kind.toLowerCase())}</button>
+        <button disabled={saving} className={primary+' w-full'}>{t('Save '+draft.kind.toLowerCase())}</button>
       </form>}
     </dialog>
     <dialog ref={jobDialog} aria-labelledby="job-heading" className="m-auto w-[min(440px,92vw)] rounded-2xl p-6 text-slate-900 backdrop:bg-slate-950/50">
-      <form className="space-y-5" onSubmit={jobForm.handleSubmit(addJob)}>
+      <form className="space-y-5" onSubmit={event => jobForm.handleSubmit(addJob)(event)}>
         <div className="flex justify-between"><h2 id="job-heading" className="text-xl font-semibold">{t('Add job')}</h2><button type="button" aria-label={t('Close')} onClick={()=>jobDialog.current?.close()}><X size={18}/></button></div>
         {(['title','location'] as const).map(f=><label key={f} className="block font-medium">{t(f==='title'?'Job title':'Location')}<input className={input} {...jobForm.register(f)}/><span role="alert" className="text-red-600 text-xs">{errorText(jobForm.formState.errors[f]?.message)}</span></label>)}
         <button className={primary+' w-full'}>{t('Save job')}</button>
       </form>
     </dialog>
-    <dialog ref={dialog} aria-labelledby="form-title" className="m-auto w-[min(440px,92vw)] rounded-2xl p-6 text-slate-900 backdrop:bg-slate-950/50">
-      <form noValidate onSubmit={handleSubmit(save)} className="space-y-4">
-        <div className="flex justify-between"><h2 id="form-title" className="text-xl font-semibold">{t(editing?'Edit candidate':'Add candidate')}</h2><button type="button" aria-label={t('Close')} onClick={()=>dialog.current?.close()}><X size={20}/></button></div>
-        {editing&&<div className="flex gap-4 text-violet-700 font-semibold">{(['Interview','Task'] as const).map(k=><button key={k} type="button" onClick={()=>{dialog.current?.close();editPlan(k,undefined,editing)}}>+ {t(k)}</button>)}</div>}
-        <p className="text-slate-500">{t('Use fictional details for this demo.')}</p>
-        {(['name','email','role'] as const).map((field,i)=><label key={field} className="block font-medium">{t(['Full name','Email','Job title'][i])}<input type={field==='email'?'email':'text'} list={field==='role'?'job-options':undefined} className={input} {...register(field)} aria-invalid={!!errors[field]}/>{errors[field] && <span role="alert" className="text-red-600 text-xs">{errorText(errors[field].message)}</span>}</label>)}
-        <datalist id="job-options">{jobs.filter(j=>j.open).map(j=><option key={j.title} value={j.title}/>)}</datalist>
-        <label className="block font-medium">{t('Stage')}<select className={input} {...register('stage')}>{stages.map(s=><option key={s} value={s}>{t(s)}</option>)}</select></label>
-        <button type="submit" className={primary+' w-full'}>{t('Save candidate')}</button>
+    <dialog ref={dialog} aria-labelledby="form-title" className="m-auto w-[min(740px,94vw)] max-h-[90dvh] rounded-2xl text-slate-900 shadow-2xl backdrop:bg-slate-950/50 backdrop:backdrop-blur-sm">
+      <form noValidate onSubmit={event => handleSubmit(save)(event)}>
+        <header className="flex items-center gap-3 border-b border-slate-200 p-5">
+          <span className="rf-avatar grid size-12 shrink-0 place-items-center rounded-2xl bg-violet-100 font-bold text-violet-700">
+            {editing ? editing.name.trim().split(/\s+/).slice(0,2).map(n=>n[0]).join('').toUpperCase() : <Users size={22}/>}
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 id="form-title" className="truncate text-xl font-semibold">{editing?.name ?? t('Add candidate')}</h2>
+            {editing && <p className="truncate text-sm text-slate-500">{editing.role} · {t(editing.stage)}</p>}
+          </div>
+          <button type="button" className="rounded-lg p-2 hover:bg-violet-50" aria-label={t('Close')} onClick={()=>dialog.current?.close()}><X size={20}/></button>
+        </header>
+        <div className="space-y-5 p-5">
+          {!owner && <p className="text-slate-500">{t('Use fictional details for this demo.')}</p>}
+          <div className="grid gap-4 sm:grid-cols-2">
+            {(['name','email','role'] as const).map((field,i)=><label key={field} className="min-w-0 font-medium">
+              {t(['Full name','Email','Job title'][i])}
+              <input type={field==='email'?'email':'text'} list={field==='role'?'job-options':undefined} className={input} {...register(field)} aria-invalid={!!errors[field]}/>
+              {errors[field] && <span role="alert" className="text-red-600 text-xs">{errorText(errors[field].message)}</span>}
+            </label>)}
+            <datalist id="job-options">{jobs.filter(j=>j.open).map(j=><option key={j.title} value={j.title}/>)}</datalist>
+            <label className="min-w-0 font-medium">{t('Stage')}<select className={input} {...register('stage')}>{stages.map(s=><option key={s} value={s}>{t(s)}</option>)}</select></label>
+          </div>
+          {editing && <div className="flex flex-wrap gap-2">
+            {(['Interview','Task'] as const).map(k=><button key={k} type="button" disabled={saving || !!note.trim()} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-violet-700 hover:bg-violet-50 disabled:opacity-50" onClick={()=>{dialog.current?.close();editPlan(k,undefined,editing)}}>
+              {k==='Interview'?<CalendarDays size={16}/>:<ListChecks size={16}/>} + {t(k)}
+            </button>)}
+          </div>}
+          <section className="grid gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2">
+            {([
+              ['phone',{en:'Phone',ru:'Телефон',uk:'Телефон',it:'Telefono'}[locale],'+1 202 555 0147',30],
+              ['telegram','Telegram','@username',33],
+              ['linkedin','LinkedIn','https://linkedin.com/in/username',240],
+              ['cv',{en:'CV link',ru:'Ссылка на резюме',uk:'Посилання на резюме',it:'Link al CV'}[locale],'https://example.com/cv.pdf',400],
+              ['salary',{en:'Expected salary',ru:'Ожидаемая зарплата',uk:'Очікувана зарплата',it:'Stipendio desiderato'}[locale],'2 500 EUR',40],
+              ['skills',{en:'Skills',ru:'Навыки',uk:'Навички',it:'Competenze'}[locale],'React, TypeScript, Figma',250],
+            ] as const).map(([field,label,example,limit])=><div key={field} className="min-w-0">
+              <div className="flex items-center justify-between">
+                <label htmlFor={'person-'+field} className="font-medium">{label}</label>
+                {(field==='cv'||field==='linkedin') && editing?.[field] && /^https:\/\//i.test(editing[field]) &&
+                  <a href={editing[field]} target="_blank" rel="noopener noreferrer" aria-label={label} className="text-violet-700"><ArrowUpRight size={18}/></a>}
+              </div>
+              <input id={'person-'+field} className={input} placeholder={example} type={field==='phone'?'tel':field==='linkedin'||field==='cv'?'url':'text'}
+                maxLength={limit} {...register(field)} aria-invalid={!!errors[field]}/>
+              {errors[field] && <span role="alert" className="text-rose-600 text-xs">{{en:'Example',ru:'Пример',uk:'Приклад',it:'Esempio'}[locale]} · {example}</span>}
+            </div>)}
+          </section>
+          {owner && editing && activeFiles?.id ? <CandidateFiles key={activeFiles.id} base={endpoint} pick={pick} info={activeFiles}
+            onChange={next=>setAttachments(prev=>prev[editing.email]?.id===next.id?{...prev,[editing.email]:next}:prev)}/> :
+            <p className="rounded-xl border border-slate-200 p-3 text-xs text-slate-500">{owner?
+              pick('Save and reopen to attach files.','Сохрани и открой карточку снова, чтобы добавить файлы.','Збережи й відкрий картку знову, щоб додати файли.','Salva e riapri per allegare file.'):
+              pick('Sign in to attach a photo or resume.','Войди в аккаунт, чтобы прикрепить фото или резюме.','Увійди, щоб додати фото або резюме.','Accedi per allegare foto o CV.')}</p>}
+          {owner && <section className="space-y-2">
+            <div className="flex items-center justify-between"><label htmlFor="candidate-note" className="font-semibold">{words.note}</label><span className="text-xs text-slate-500">{note.length} / 1500</span></div>
+            <button type="button" className="text-xs font-medium text-violet-700" disabled={note.length>1460} onClick={()=>{
+              setNote(note.trimEnd()+(note.trim()?'\n':'')+({en:'Rejection reason',ru:'Причина отказа',uk:'Причина відмови',it:'Motivo del rifiuto'}[locale])+': ');
+              document.getElementById('candidate-note')?.focus();
+            }}>+ {{en:'Rejection reason',ru:'Причина отказа',uk:'Причина відмови',it:'Motivo del rifiuto'}[locale]}</button>
+            <textarea id="candidate-note" className={input+' resize-y'} value={note} maxLength={1500} rows={3} onChange={e=>setNote(e.target.value)}/>
+          </section>}
+          {editing && owner && <details key={editing.email} open className="rounded-xl border border-slate-200 p-4">
+            <summary className="cursor-pointer font-semibold">{words.history} <span className="ml-1 text-sm text-violet-700">{history.length}</span></summary>
+            <ol className="mt-2 max-h-48 overflow-y-auto pl-2">
+              {history.map((event,i)=><li className="relative border-l border-slate-200 py-2 pl-4 break-words" key={i}>
+                <span className="absolute -left-1 top-3 size-2 rounded-full" style={{background:colors[stages.findIndex(s=>s===event.stage)] ?? '#8264ed'}}/>
+                <time className="block text-xs text-slate-500">{new Date(event.createdAt).toLocaleString(locale)}</time>
+                {event.stage && <strong>{t(event.stage)}</strong>}
+                {event.note && <p className="mt-1 whitespace-pre-wrap">{event.note}</p>}
+              </li>)}
+            </ol>
+          </details>}
+          {warning && <p role="alert" className="text-rose-600">{warning}</p>}
+        </div>
+        <footer className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white p-4">
+          {editing && <button type="button" disabled={saving} className="text-rose-600 text-sm font-medium" onClick={()=>removePerson(editing)}>{words.remove}</button>}
+          <button type="submit" disabled={saving} className={primary+' ml-auto disabled:opacity-50'}>{t('Save candidate')}</button>
+        </footer>
       </form>
     </dialog>
   </div>;
+}
+
+type AttachmentInfo={id:string;files:{kind:string;extension:string}[]};
+function CandidateFiles({info,base,pick,onChange}:{
+  info:AttachmentInfo; base:string; pick:(en:string,ru:string,uk:string,it:string)=>string;
+  onChange:(next:AttachmentInfo)=>void;
+}){
+  const [busy,setBusy]=useState('');
+  const [message,setMessage]=useState('');
+  const [version,setVersion]=useState(0);
+  const url=base+'/'+info.id+'/';
+  async function upload(kind:string,file:File,limit:number){
+    if(!file.size || file.size>limit*1024*1024){
+      setMessage(pick('Check file size','Проверь размер файла','Перевір розмір файлу','Controlla la dimensione'));return;
+    }
+    setBusy(kind);setMessage('');
+    try{
+      const body=new FormData();body.append('file',file);
+      const response=await fetch(url+kind,{method:'POST',credentials:'include',body,signal:AbortSignal.timeout(30000)});
+      if(!response.ok)throw new Error();
+      const result=await response.json();
+      onChange({...info,files:[...info.files.filter(f=>f.kind!==kind),result]});
+      setVersion(v=>v+1);
+      setMessage(pick('File saved','Файл сохранён','Файл збережено','File salvato'));
+    }catch{
+      setMessage(pick('Upload failed. Check format and login.','Не удалось загрузить. Проверь формат и вход в аккаунт.','Перевір формат і вхід в акаунт.','Verifica formato e accesso.'));
+    }finally{setBusy('')}
+  }
+  return <section className="space-y-3 border-t border-slate-200 pt-4">
+    <p className="text-xs text-slate-500">{pick('Files are saved immediately','Файлы сохраняются сразу','Файли зберігаються одразу','I file vengono salvati subito')}</p>
+    <div className="grid gap-3 sm:grid-cols-2">
+      {(['photo','resume'] as const).map(kind=>{
+        const photo=kind==='photo';
+        const current=info.files.find(f=>f.kind===kind);
+        const title=photo?pick('Photo','Фото','Фото','Foto'):pick('Resume','Резюме','Резюме','CV');
+        const action=current?pick('Replace','Заменить','Замінити','Sostituisci'):pick('Upload','Загрузить','Завантажити','Carica');
+        return <div key={kind} className="flex items-center gap-3 rounded-xl border border-slate-200 p-3">
+          {photo && current && <span role="img" aria-label={title} className="size-14 rounded-full bg-cover bg-center" style={{backgroundImage:'url('+url+'photo?v='+version+')'}}/>}
+          <div className="flex-1"><strong>{title}</strong><p className="text-xs text-slate-500">{photo?'JPG, PNG · 2 MB':'PDF, DOCX · 5 MB'}</p>
+            {!photo && current && <a className="text-violet-700 underline" href={url+kind}>{pick('Download','Скачать','Завантажити','Scarica')} {current.extension.toUpperCase()}</a>}
+          </div>
+          <label className="cursor-pointer rounded-lg bg-violet-50 px-2 py-2 text-xs font-semibold text-violet-700 focus-within:ring-2">
+            {busy===kind?'…':action}
+            <input type="file" className="sr-only" aria-label={action+' '+title} disabled={!!busy} accept={photo?'.jpg,.jpeg,.png':'.pdf,.docx'} onChange={e=>{
+              const file=e.target.files?.[0];e.target.value='';
+              if(file && (!current || window.confirm(action+' · '+title+'?')))void upload(kind,file,photo?2:5);
+            }}/>
+          </label>
+        </div>;
+      })}
+    </div>
+    {message && <p role="status" className="text-sm">{message}</p>}
+  </section>;
 }

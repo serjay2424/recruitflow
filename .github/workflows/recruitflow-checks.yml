@@ -1,0 +1,50 @@
+name: RecruitFlow checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        area: [frontend, backend]
+    defaults:
+      run:
+        working-directory: ${{ matrix.area }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ matrix.area }}/package-lock.json
+      - run: npm ci --no-audit
+      - run: npm audit --omit=dev --audit-level=high
+      - if: matrix.area == 'backend'
+        run: node dev-accounts.mjs --check
+      - if: matrix.area == 'frontend'
+        run: npm run lint
+      - run: npm run build
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/demo.mjs check
+      - run: node scripts/demo.mjs up
+      - name: Check the web app and account API through the public port
+        run: |
+          curl -fsS http://localhost:3080/ > /dev/null
+          curl -fsS http://localhost:3080/api/health | grep -q '"status":"online"'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:3080/api/auth/me)" = 401
+      - if: always()
+        run: node scripts/demo.mjs down

@@ -7,3 +7,12 @@ coverage/
 !.env.example
 *.log
 *.tsbuildinfo
+
+# Local workspace and framework-generated editor files
+.vscode/
+.idea/
+/backend/.agents/
+/backend/.claude/
+/backend/CLAUDE.md
+/backend/AGENTS.md
+/frontend/AGENTS.md
