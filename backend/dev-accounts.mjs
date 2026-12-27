@@ -9,6 +9,7 @@ import { createServer } from 'node:net';
 
 process.chdir(fileURLToPath(new URL('.', import.meta.url)));
 if (process.env.NODE_ENV === 'production') throw Error('Local development only');
+const checkOnly = process.argv.includes('--check');
 const origin = 'http://localhost:3000';
 const port = 3011;
 const base = 'http://127.0.0.1:' + port + '/api';
@@ -52,7 +53,8 @@ async function startAccountsDatabase() {
         for (let attempt = 0; ; attempt++) {
             try {
                 return await startPrismaDevServer({
-                    name: 'recruitflow-accounts', persistenceMode: 'stateful',
+                    name: checkOnly ? 'recruitflow-ci' : 'recruitflow-accounts',
+                    persistenceMode: checkOnly ? 'stateless' : 'stateful',
                     port: 53413, databasePort: 53414, shadowDatabasePort: 53415,
                 });
             } catch (error) {
@@ -163,8 +165,14 @@ async function checkAccounts() {
             const secondLogin = await call('login', other);
             const token = secondLogin.headers.get('set-cookie').split(';')[0];
             assert.equal((await read(token)).rows.length, 0);
+            assert.equal((await read(token)).agenda.length, 0);
+            const foreignTask = { id: randomUUID(), kind: 'Task', title: 'Check isolation',
+                date: '2027-01-01', time: '', email: record.email, done: false };
+            assert.equal((await write(0, { owner: secondId, agenda: [foreignTask] }, token)).status, 400);
+            assert.equal((await write(0, { owner: secondId, agenda: [{...foreignTask, email:''}] }, token)).status, 200);
+            assert.equal((await read(cookie)).agenda.length, 0);
             assert.equal((await write(2, { remove: record.email }, token)).status, 403);
-            assert.equal((await write(0, { owner: secondId, remove: record.email }, token)).status, 409);
+            assert.equal((await write(1, { owner: secondId, remove: record.email }, token)).status, 409);
             assert.equal((await read(cookie)).rows.length, 1);
             const route = 'workspace/' + workspace.rows[0].id + '/';
             const attach = (kind, name, bytes, session = cookie) => {
@@ -191,12 +199,69 @@ async function checkAccounts() {
             assert.equal(metadata.length, 2);
             assert.ok(metadata.every(file => !('bytes' in file)));
             console.log('RecruitFlow attachments OK');
+            if (checkOnly) {
+                const teamPath = 'shared/' + id;
+                const grant = role => call('member', {memberId:secondId,role}, cookie);
+                const advance = () => call(teamPath, {revision:2,id:workspace.rows[0].id,stage:'Offer'}, token);
+                assert.equal((await call(teamPath,undefined,token)).status,403);
+                assert.equal((await grant('HiringManager')).status,200);
+                const shared = await (await call(teamPath,undefined,token)).json();
+                assert.deepEqual(Object.keys(shared.owner.jobs[0].candidates[0]).sort(),['id','name','stage']);
+                assert.equal((await advance()).status,403);
+                assert.equal((await grant('Recruiter')).status,200);
+                assert.equal((await advance()).status,200);
+                assert.equal((await advance()).status,409);
+                assert.equal((await read(cookie)).rows[0].stage,'Offer');
+                assert.equal((await grant('Remove')).status,200);
+                assert.equal((await call(teamPath,undefined,token)).status,403);
+                const team=await (await call('team',undefined,cookie)).json();
+                assert.ok(team.activity.some(e=>e.actorId===secondId && e.action==='Stage: Offer'));
+                const key=(await (await call('security',{action:'recovery',password:other.password},token)).json()).key;
+                const reset={email:other.email,key,password:randomBytes(24).toString('hex')};
+                assert.equal((await call('recover',reset)).status,200);
+                assert.equal((await call('me',undefined,token)).status,401);
+                assert.equal((await call('recover',reset)).status,401);
+                console.log('Team roles, audit, recovery OK');
+            }
         } finally {
             await db.recruiter.deleteMany({ where: { id: secondId, email: other.email } });
         }
-        assert.equal((await write(2, { remove: record.email })).status, 200);
+        const rev=checkOnly?3:2;
+        const interview = { id: randomUUID(), kind: 'Interview', title: 'Design review',
+            date: '2027-03-10', time: '09:00', email: record.email, done: false };
+        const task = { ...interview, id: randomUUID(), kind: 'Task', title: 'Feedback', time: '' };
+        assert.equal((await write(rev+0, { agenda: [task, interview] })).status, 200);
+        assert.equal((await read(cookie)).agenda.length, 2);
+        assert.equal((await write(rev+0, { agenda: [task] })).status, 409);
+        assert.equal((await write(rev+1, { agenda: [{ ...interview, date: '2027-02-30' }] })).status, 400);
+        assert.equal((await write(rev+1, { agenda: [{ ...interview, id: randomUUID() }] })).status, 409);
+        const changedEmail = 'updated@example.com';
+        assert.equal((await write(rev+1, { rows: [{ ...record, previous: record.email, email: changedEmail }] })).status, 200);
+        assert.ok((await read(cookie)).agenda.every(item => item.email === changedEmail));
+        assert.equal((await write(rev+2, { remove: changedEmail })).status, 200);
+        const detached = (await read(cookie)).agenda;
+        assert.equal(detached.length, 2);
+        assert.ok(detached.every(item => item.email === ''));
+        assert.equal(detached.find(item => item.kind === 'Interview').done, true);
+        console.log('RecruitFlow calendar and tasks OK');
         assert.equal((await read(cookie)).rows.length, 0);
         console.log('RecruitFlow workspace OK');
+        if (checkOnly) {
+            // The earlier registration and recovery checks consumed the shared IP quota.
+            await pause(61000);
+            const {generateSync}=await import('otplib');
+            const security=(action,otp)=>call('security',{action,password:credentials.password,otp},cookie);
+            const {secret}=await (await security('setup')).json();
+            if (Date.now()%30000 > 26000) await pause(4100);
+            const otp=generateSync({secret});
+            assert.equal((await security('enable',otp)).status,200);
+            assert.equal((await call('login',credentials)).status,401);
+            assert.equal((await call('login',{...credentials,otp})).status,401);
+            await pause(30500 - Date.now()%30000);
+            const freshLogin=await call('login',{...credentials,otp:generateSync({secret})});
+            assert.equal(freshLogin.status,200);
+            console.log('Two-factor enrollment and one-time code checks OK');
+        }
         assert.equal((await call('logout', {}, cookie)).status, 204);
         assert.equal((await call('me', undefined, cookie)).status, 401);
     } finally {
@@ -206,3 +271,7 @@ async function checkAccounts() {
 }
 try { await checkAccounts(); console.log('RecruitFlow accounts OK | http://localhost:3000'); }
 catch (error) { console.error('Account checks failed', error); process.exit(1) }
+if (checkOnly) {
+    await localDb.close();
+    process.exit(0);
+}

@@ -1,0 +1,48 @@
+name: recruitflow-demo
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: recruitflow
+      POSTGRES_DB: recruitflow
+      POSTGRES_PASSWORD: ${RF_DB_PASSWORD:?Start with node scripts/demo.mjs}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "recruitflow", "-d", "recruitflow", "-h", "127.0.0.1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    build: ./backend
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: "3011"
+      FRONTEND_ORIGIN: http://localhost:3080
+      JWT_SECRET: ${RF_SESSION_SECRET:?Start with node scripts/demo.mjs}
+      DATABASE_URL: postgresql://recruitflow:${RF_DB_PASSWORD:?Missing database password}@db:5432/recruitflow
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3011/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+  web:
+    build: ./frontend
+    init: true
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3080:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+volumes:
+  pgdata:

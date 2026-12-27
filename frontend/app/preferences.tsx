@@ -217,18 +217,32 @@ export function ThemeStyles(){return <style>{`
 .rf nav button {overflow-wrap:anywhere;text-align:left;min-width:0}
 .rf nav svg {flex-shrink:0}
 .rf.night {color-scheme:dark;background:#101323;color:#edf0fb}
-.rf.night dialog,.rf.night .bg-white,.rf.night select option {background:#1c2135;color:#edf0fb}
+.rf.night dialog,.rf.night .bg-white {background-color:#1c2135;color:#edf0fb}
 .rf.night .text-slate-900 {color:#f6f7ff}
-.rf.night :is(.text-slate-400,.text-slate-500,.text-slate-600) {color:#b8c0d7}
-.rf.night :is(.border-slate-100,.border-slate-200,.border-slate-300) {border-color:#383f57}
-.rf.night :is(.bg-slate-50,.bg-slate-100,[class~='bg-slate-200/60']) {background:#262c43}
-.rf.night :is(.text-violet-600,.text-violet-700) {color:#c5b4ff}
-.rf.night :is(.bg-violet-50,.bg-violet-100),.rf.night [class~='hover:bg-violet-50']:hover {background:#372f5d}
-.rf.night [class~='hover:bg-slate-100']:hover {background:#303950}
-.rf.night .bg-emerald-50 {background:#153937;color:#77e4c1}
-.rf.night :is(.text-red-600,.text-rose-600) {color:#ff9aa8}
-.rf.night .text-emerald-600 {color:#63e1b8}
+.rf.night :is(.text-slate-400,.text-slate-500,.text-slate-600) {color:#c1cbe1}
+.rf.night :is(.border-slate-100,.border-slate-200,.border-slate-300) {border-color:#45516e}
+.rf.night :is(.border-violet-200,.border-violet-300,.border-violet-400) {border-color:#8574c2}
+.rf.night :is(.bg-slate-50,.bg-slate-100,[class~='bg-slate-200/60']) {background-color:#262c43}
+.rf.night :is(.bg-violet-50,.bg-violet-100) {background-color:#372f5d}
+.rf.night .text-violet-950 {color:#f0ebff}
+.rf.night :is(.text-violet-600,.text-violet-700) {color:#d7caff}
+.rf.night [class~='hover:bg-violet-50']:hover {background-color:#423966}
+.rf.night [class~='hover:bg-slate-100']:hover {background-color:#303950}
+.rf.night [class~='hover:text-violet-700']:hover {color:#e6dcff}
+.rf.night .bg-emerald-50 {background-color:#153937;color:#93f6d7}
+.rf.night :is(.text-red-600,.text-rose-600) {color:#ffabb8}
+.rf.night :is(.text-emerald-600,.text-emerald-700,.text-emerald-900) {color:#93f6d7}
 .rf.night .rf-avatar {color:white!important}
+.rf.night :is(input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea,option) {
+  color-scheme:dark;color:#f2f5ff;background-color:#141a2c;border-color:#72809e;caret-color:#decfff;
+}
+.rf.night input[type=search] {background-color:transparent}
+.rf.night :is(input,textarea)::placeholder {color:#aebbd5;opacity:1}
+.rf.night :is(input,textarea,select):focus-visible {outline:2px solid #bfa8ff;outline-offset:2px}
+.rf.night input:autofill {-webkit-text-fill-color:#f2f5ff;box-shadow:0 0 0 1000px #141a2c inset}
+.rf.night button[disabled] {opacity:.73}
+.rf.night button[aria-pressed=true].bg-violet-600 {background-color:#7640d4;color:white}
+.rf.night ::selection {background:#7053b4;color:white}
 .rf .rf-chart-label {overflow-wrap:anywhere}
 .rf button:focus-visible {outline:3px solid #a28bff;outline-offset:2px}
 @media(max-width:420px){.rf nav button{padding:10px 6px;gap:6px}.rf main{padding:18px 12px}.rf .rf-mode{font-size:10px}}

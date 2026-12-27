@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -101,17 +101,38 @@ export default function Home() {
     const timer=setInterval(()=>setToday(iso(new Date())),60000);
     return ()=>clearInterval(timer);
   },[]);
-  function storePlan(next:Entry[]){
+  const [legacyPlan, setLegacyPlan] = useState<Entry[]>([]);
+
+  function storeGuestPlan(next: Entry[]) {
     setEntries(next);
-    try {if(loaded)localStorage.setItem(owner?planKey+'.'+owner.id:planKey,JSON.stringify(next));}
-    catch {setWarning('Browser storage is unavailable. Schedule changes are temporary.');}
+    try { localStorage.setItem(planKey, JSON.stringify(next)); }
+    catch { setWarning('Browser storage is unavailable. Schedule changes are temporary.'); }
   }
+
+  async function saveEntry(item: Entry) {
+    if (owner) return persist(rows, jobs, {agenda: [item]});
+    if (!loaded) return false;
+    storeGuestPlan([...entries.filter(entry => entry.id !== item.id), item]);
+    return true;
+  }
+
+  async function importLegacyPlan() {
+    if (!owner || saving) return;
+    const pending = legacyPlan.filter(item => !entries.some(entry => entry.id === item.id));
+    const batch = pending.slice(0, 50);
+    if (!batch.length || !confirm(words.importData + ' · ' + batch.length + '?')) return;
+    if (await persist(rows, jobs, {agenda: batch})) {
+      setLegacyPlan(pending.slice(batch.length));
+      setMessage(t('Saved') + ' · ' + batch.length);
+    }
+  }
+
   function editPlan(kind:Entry['kind'],item?:Entry,person?:Candidate){
     setProblem('');
     setDraft(item??{kind,id:'',date:view==='Calendar'&&!person?day:today,time:kind==='Interview'?'10:00':'',title:kind==='Interview'?t('Interview'):'',email:person?.email??'',done:false});
     planDialog.current?.showModal();
   }
-  function submitPlan(){
+  async function submitPlan(){
     if(!draft)return;
     const parsed=entrySchema.safeParse(draft);
     if(!parsed.success){setProblem('Enter a title and valid date.');return;}
@@ -122,7 +143,10 @@ export default function Home() {
         setProblem('Another interview starts at this time. Choose another time.');return;
       }
     }
-    storePlan(saved.id?entries.map(x=>x.id===saved.id?saved:x):[...entries,{...saved,id:crypto.randomUUID()}]);
+    if (!await saveEntry({...saved, id: saved.id || crypto.randomUUID()})) {
+      setProblem(words.failure);
+      return;
+    }
     setDay(saved.date);setScope(saved.done?'Completed':'Open');
     navigate(saved.kind==='Interview'?'Calendar':'Tasks');
     setMessage(t('Saved')+' · '+t(saved.kind));planDialog.current?.close();
@@ -138,7 +162,7 @@ export default function Home() {
     return list.length?list.map(e=>{
       const person=rows.find(r=>r.email===e.email);
       return <div key={e.id} className="flex items-center gap-3 py-3 border-t border-slate-100">
-        <input type="checkbox" aria-label={t('Complete')+' '+e.title} checked={e.done} className="size-4 shrink-0 accent-violet-600" onChange={()=>storePlan(entries.map(x=>x.id===e.id?{...x,done:!x.done}:x))}/>
+        <input type="checkbox" aria-label={t('Complete')+' '+e.title} checked={e.done} className="size-4 shrink-0 accent-violet-600" disabled={saving || (e.kind==="Interview" && !e.email)} onChange={()=>void saveEntry({...e,done:!e.done})}/>
         <button className="text-left flex-1 min-w-0 hover:text-violet-700" onClick={()=>editPlan(e.kind,e)}>
           <span className={'block font-semibold truncate '+(e.done?'line-through text-slate-400':'')}>{e.title}</span>
           <span className="block truncate text-xs text-slate-500 mt-1">{person?.name??t('General')} · {t(e.kind)}</span>
@@ -170,7 +194,7 @@ export default function Home() {
   const [owner,setOwner]=useState<Owner|null>(null);
   const [loaded,setLoaded]=useState(false);
   const [saving,setSaving]=useState(false);
-  type Workspace={recruiter:Owner;revision:number;jobs:Job[];rows:(Candidate & AttachmentInfo & {events:EventRow[]})[]};
+  type Workspace={recruiter:Owner;revision:number;agenda:Entry[];jobs:Job[];rows:(Candidate & AttachmentInfo & {events:EventRow[]})[]};
   const [attachments,setAttachments]=useState<Record<string,AttachmentInfo>>({});
   const activeFiles=editing && attachments[editing.email];
   const [logs,setLogs]=useState<Record<string,EventRow[]>>({});
@@ -187,12 +211,13 @@ export default function Home() {
     empty:pick('No new records','Нет новых записей','Немає нових записів','Nessun nuovo dato'),
     conflict:pick('Data changed. Refresh before saving.','Данные изменились. Обнови страницу перед сохранением.','Дані змінилися. Онови сторінку перед збереженням.','Dati modificati. Aggiorna la pagina.')
   };
-  function applyWorkspace(data:Workspace){
+  const applyWorkspace = useCallback((data: Workspace) => {
+    setEntries(z.array(entrySchema).parse(data.agenda));
     revision.current=data.revision;setOwner(data.recruiter);setJobs(data.jobs);
     setLogs(Object.fromEntries(data.rows.map(r=>[r.email,r.events])));
     setAttachments(Object.fromEntries(data.rows.map(r=>[r.email,{id:r.id,files:r.files}])));
     setRows(z.array(schema).parse(data.rows));
-  }
+  }, [setAttachments, setRows, setJobs, setLogs, setOwner, revision]);
   useEffect(()=>{
     const controller=new AbortController();
     const resetSession=()=>location.reload();
@@ -203,8 +228,13 @@ export default function Home() {
       if(response.ok){
         const data:Workspace=await response.json();if(controller.signal.aborted)return;
         applyWorkspace(data);
-        const agenda=localStorage.getItem(planKey+'.'+data.recruiter.id);
-        setEntries(agenda?z.array(entrySchema).parse(JSON.parse(agenda)):[]);
+        try {
+          const raw = localStorage.getItem(planKey + '.' + data.recruiter.id);
+          const older = z.array(entrySchema).parse(JSON.parse(raw ?? '[]'));
+          setLegacyPlan(older.filter(item => !data.agenda.some(entry => entry.id === item.id)));
+        } catch {
+          setWarning('Cannot read the old calendar in this browser.');
+        }
       }else if(response.status===401||response.status===404){
         if(controller.signal.aborted)return;
         setOwner(null);setLogs({});
@@ -222,7 +252,7 @@ export default function Home() {
     }
     void load().catch(()=>{if(!controller.signal.aborted){setRows([]);setJobs([]);setWarning(words.failure)}});
     return ()=>{controller.abort();channel.close()};
-  },[endpoint,words.failure]);
+  },[applyWorkspace, endpoint, words.failure]);
   function navigate(next:string,stage='',title=''){
     setRole(title);setMessage('');setView(next);setQuery('');setFilter(stage);
   }
@@ -233,7 +263,9 @@ export default function Home() {
       ...(row ?? {name:'',email:'',role,stage:stages.find(s=>s===filter)??'Applied'})});
     dialog.current?.showModal();
   }
-  async function persist(next:Candidate[],positions:Job[],previous?:string,comment?:string,remove?:string){
+  type WorkspaceEdit = { previous?: string; comment?: string; remove?: string; agenda?: Entry[] };
+  async function persist(next: Candidate[], positions: Job[], edit: WorkspaceEdit = {}) {
+    const {previous, comment, remove, agenda} = edit;
     if(!loaded||writing.current)return false;
     writing.current=true;setSaving(true);setMessage('');setWarning('');
     try{
@@ -242,7 +274,7 @@ export default function Home() {
         setRows(next);setJobs(positions);return true;
       }
       const changes=next.filter(r=>!rows.includes(r)).map(r=>({...r,previous,note:comment?.trim()||undefined}));
-      const payload={owner:owner.id,revision:revision.current,rows:changes,jobs:positions.filter(j=>!jobs.includes(j)),remove};
+      const payload={owner:owner.id,revision:revision.current,agenda,rows:changes,jobs:positions.filter(j=>!jobs.includes(j)),remove};
       const response=await fetch(endpoint,{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
       if(response.status===409){setWarning(words.conflict);return false}
       if(!response.ok)throw Error();
@@ -258,19 +290,20 @@ export default function Home() {
     if(rows.some(r=>r!==editing&&r.email.toLowerCase()===data.email.toLowerCase())){setError('email',{message:'This email is already in use'});return}
     if(jobs.some(j=>!j.open&&equalTitle(j.title,data.role))&&(!editing||!equalTitle(editing.role,data.role))){setError('role',{message:'This job is closed. Reopen it in Jobs first.'});return}
     const next=editing?rows.map(r=>r===editing?data:r):[data,...rows];
-    if(!await persist(next,withRoles(jobs,next),editing?.email,note))return;
-    if(editing&&editing.email!==data.email)storePlan(entries.map(e=>e.email===editing.email?{...e,email:data.email}:e));
+    if(!await persist(next,withRoles(jobs,next),{previous:editing?.email, comment:note}))return;
+    if(!owner&&editing&&editing.email!==data.email)storeGuestPlan(entries.map(e=>e.email===editing.email?{...e,email:data.email}:e));
     if(view!=='Pipeline')navigate('Candidates');else if(role&&!equalTitle(role,data.role))setRole('');
     setMessage(t('Saved')+' · '+data.name);dialog.current?.close();
   }
   async function removePerson(person:Candidate){
     if(!confirm(words.remove+' — '+person.name+' ('+person.email+')?'))return;
-    if(await persist(rows.filter(r=>r!==person),jobs,undefined,undefined,person.email)){
-      storePlan(entries.map(e=>e.email===person.email?{...e,email:''}:e));dialog.current?.close();setMessage(t('Saved'));
+    if(await persist(rows.filter(r=>r!==person),jobs,{remove:person.email})){
+      if (!owner) storeGuestPlan(entries.map(e=>e.email===person.email?{...e,email:''}:e));
+      dialog.current?.close();setMessage(t('Saved'));
     }
   }
   async function move(row:Candidate,stage:Candidate['stage']){
-    if(row.stage!==stage&&await persist(rows.map(r=>r===row?{...r,stage}:r),jobs,row.email))setMessage(row.name+' → '+t(stage));
+    if(row.stage!==stage&&await persist(rows.map(r=>r===row?{...r,stage}:r),jobs,{previous:row.email}))setMessage(row.name+' → '+t(stage));
   }
   async function addJob(job:Job){
     if(jobs.some(j=>equalTitle(j.title,job.title))){jobForm.setError('title',{message:'A job with this title already exists'});return}
@@ -424,6 +457,16 @@ export default function Home() {
       </section>}
       {view==='Settings'&&<Preferences client={client}/>}
       {client.failed&&<p role="alert">{t('Storage unavailable')}</p>}
+      {owner && legacyPlan.length > 0 && (view==='Calendar' || view==='Tasks') &&
+        <section className={panel+' p-4'}>
+          <details>
+            <summary>{t('Calendar')} · {words.importData} ({legacyPlan.length})</summary>
+            <ul className="my-3 max-h-44 overflow-auto">
+              {legacyPlan.map(item => <li key={item.id}>{item.date} {item.time} · {item.title} {item.email}</li>)}
+            </ul>
+            <button className={primary} disabled={saving} onClick={importLegacyPlan}>{words.importData}</button>
+          </details>
+        </section>}
       {warning && <p role="alert">{t(warning)}</p>}
       {message && <div role="status" className="flex justify-between rounded-xl bg-emerald-50 text-emerald-900 p-3"><span>{message}</span><button aria-label={t('Close')} onClick={()=>setMessage('')}><X size={16}/></button></div>}
       {(view==='Candidates'||view==='Pipeline') && <div className="flex gap-3 flex-wrap items-center justify-between">
@@ -620,18 +663,18 @@ export default function Home() {
         <label className="block font-medium">{t('Date')}<input type="date" min="1900-01-01" max="9999-12-31" className={input} value={draft.date} required onChange={e=>setDraft({...draft,date:e.target.value})}/></label>
         {draft.kind==='Interview'&&<label className="block font-medium">{t('Start time (local)')}<input type="time" className={input} required value={draft.time} onChange={e=>setDraft({...draft,time:e.target.value})}/></label>}
         {problem && <p role="alert" className="text-rose-600">{t(problem)}</p>}
-        <button className={primary+' w-full'}>{t('Save '+draft.kind.toLowerCase())}</button>
+        <button disabled={saving} className={primary+' w-full'}>{t('Save '+draft.kind.toLowerCase())}</button>
       </form>}
     </dialog>
     <dialog ref={jobDialog} aria-labelledby="job-heading" className="m-auto w-[min(440px,92vw)] rounded-2xl p-6 text-slate-900 backdrop:bg-slate-950/50">
-      <form className="space-y-5" onSubmit={jobForm.handleSubmit(addJob)}>
+      <form className="space-y-5" onSubmit={event => jobForm.handleSubmit(addJob)(event)}>
         <div className="flex justify-between"><h2 id="job-heading" className="text-xl font-semibold">{t('Add job')}</h2><button type="button" aria-label={t('Close')} onClick={()=>jobDialog.current?.close()}><X size={18}/></button></div>
         {(['title','location'] as const).map(f=><label key={f} className="block font-medium">{t(f==='title'?'Job title':'Location')}<input className={input} {...jobForm.register(f)}/><span role="alert" className="text-red-600 text-xs">{errorText(jobForm.formState.errors[f]?.message)}</span></label>)}
         <button className={primary+' w-full'}>{t('Save job')}</button>
       </form>
     </dialog>
     <dialog ref={dialog} aria-labelledby="form-title" className="m-auto w-[min(740px,94vw)] max-h-[90dvh] rounded-2xl text-slate-900 shadow-2xl backdrop:bg-slate-950/50 backdrop:backdrop-blur-sm">
-      <form noValidate onSubmit={handleSubmit(save)}>
+      <form noValidate onSubmit={event => handleSubmit(save)(event)}>
         <header className="flex items-center gap-3 border-b border-slate-200 p-5">
           <span className="rf-avatar grid size-12 shrink-0 place-items-center rounded-2xl bg-violet-100 font-bold text-violet-700">
             {editing ? editing.name.trim().split(/\s+/).slice(0,2).map(n=>n[0]).join('').toUpperCase() : <Users size={22}/>}
