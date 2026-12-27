@@ -4,6 +4,14 @@ A multilingual recruiting CRM for managing vacancies, reviewing applicants and s
 
 **Next.js · React · TypeScript · NestJS · PostgreSQL · Prisma**
 
+![Hiring overview in dark mode with 12 fictional candidates, a six-stage pipeline and upcoming interviews](docs/screenshots/RecruitFlow-Overview.jpg)
+
+| Hiring pipeline | Recruiting analytics |
+| --- | --- |
+| [![Candidate cards grouped by stage](docs/screenshots/RecruitFlow-Pipeline.jpg)](docs/screenshots/RecruitFlow-Pipeline.jpg) | [![Candidate distribution by stage and vacancy](docs/screenshots/RecruitFlow-Analytics.jpg)](docs/screenshots/RecruitFlow-Analytics.jpg) |
+
+These screenshots show the browser-only demo. Run the full app with [Docker Compose](#run-the-local-docker-demo) to try account security, PostgreSQL persistence and team access.
+
 ## Try a hiring workflow
 
 1. Open **Candidates** in the guest workspace and search for Mia Chen. Review her profile and role.
